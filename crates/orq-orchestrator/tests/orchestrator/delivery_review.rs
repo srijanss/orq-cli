@@ -112,15 +112,19 @@ fn request() -> DeliveryReviewRequest {
 
 /// The review hook a merge-local landing runs before each fast-forward; it only reports.
 fn land(w: &World, reviewer: &mut FakeReviewer) -> Landing<String> {
+    land_run(w, "run-1", reviewer)
+}
+
+fn land_run(w: &World, run: &str, reviewer: &mut FakeReviewer) -> Landing<String> {
     land_on_target_reviewed(
         &w.store,
-        "run-1",
+        run,
         false,
         true,
         &mut |reason| Ok(Some(reason)),
         &mut || Ok(None),
         &mut || {
-            run_delivery_review(&w.store, "run-1", &request(), reviewer)?;
+            run_delivery_review(&w.store, run, &request(), reviewer)?;
             Ok(None)
         },
     )
@@ -1199,21 +1203,28 @@ fn second_round(w: &World, sent: &[Value]) -> [String; 2] {
 
 /// `run-1` is resumed as `run-2`, on its branch and worktree.
 fn carried_on(w: &World) {
-    let mut record = w.store.load("run-1").unwrap();
-    record.run_id = "run-2".to_string();
+    carried_on_as(w, "run-1", "run-2");
+}
+
+/// The run `from` is resumed as `next`, on its branch and worktree.
+fn carried_on_as(w: &World, from: &str, next: &str) {
+    let mut record = w.store.load(from).unwrap();
+    record.run_id = next.to_string();
     w.store.create(&record).unwrap();
+    append_event(&w.store, from, "run.resumed", json!({"resumed_as": next}));
     append_event(
         &w.store,
-        "run-1",
-        "run.resumed",
-        json!({"resumed_as": "run-2"}),
-    );
-    append_event(
-        &w.store,
-        "run-2",
+        next,
         "run.sessions_carried",
-        json!({"from": "run-1", "sessions": []}),
+        json!({"from": from, "sessions": []}),
     );
+}
+
+/// The changes of earlier rounds that the reviewers of `run` were given.
+fn changes_before(w: &World, run: &str) -> String {
+    let file = "delivery-review-before.diff";
+    let diff = w.store.read_run_file(run, file, 1 << 20).unwrap();
+    String::from_utf8(diff.expect("the earlier rounds are given")).unwrap()
 }
 
 /// The earlier send backs `prompt` gives, as its reader parses them.
@@ -1341,6 +1352,60 @@ fn an_earlier_round_that_was_merged_outside_orq_is_not_old() {
         let diff = w.store.read_run_file("run-2", file, 1 << 20).unwrap();
         let diff = String::from_utf8(diff.unwrap_or_default()).unwrap();
         assert!(diff.contains("+mine"), "{tag}: {diff}");
+    }
+}
+
+#[test]
+fn text_a_later_round_removed_is_not_given_with_an_earlier_rounds_changes() {
+    // Nothing the redaction knows: only what is still in the code is given.
+    let secret = "door code: maple seven orchid";
+    let numbers = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    // What the first landed round writes, and what the second leaves of it.
+    let cases = [
+        ("line", format!("{secret}\nkept\n"), Some("kept\n".into())),
+        ("file", format!("{secret}\nkept\n"), None),
+        // An added line that starts with `++` looks like a file's header.
+        (
+            "header",
+            format!("++ {secret}\nkept\n"),
+            Some("kept\n".into()),
+        ),
+        // Git names the line above a hunk after its line numbers.
+        (
+            "above",
+            format!("{secret}\n{numbers}kept\n"),
+            Some(format!("{numbers}kept\nmore\n")),
+        ),
+    ];
+    for (tag, first, second) in cases {
+        let w = world(&format!("removed-{tag}"));
+        let ready = || FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+        commit_file(&w.worktree, "notes.txt", &first, "the first round");
+        assert!(matches!(land(&w, &mut ready()), Landing::Merged { .. }));
+        carried_on(&w);
+        match &second {
+            Some(left) => drop(commit_file(&w.worktree, "notes.txt", left, "the second")),
+            None => {
+                git(&w.worktree, &["rm", "-q", "notes.txt"]);
+                git(&w.worktree, &["commit", "-q", "-m", "the second"]);
+            }
+        }
+        let landed = land_run(&w, "run-2", &mut ready());
+        assert!(matches!(landed, Landing::Merged { .. }), "{tag}");
+        carried_on_as(&w, "run-2", "run-3");
+        commit_file(&w.worktree, "again.txt", "again\n", "the third round");
+        let mut agents = fix_now_review(FakeReviewer::answering(vec![]));
+
+        run_delivery_review(&w.store, "run-3", &request(), &mut agents).unwrap();
+
+        let diff = changes_before(&w, "run-3");
+        assert!(diff.contains("+++ b/notes.txt"), "{tag}: {diff}");
+        assert!(!diff.contains("maple"), "{tag}: {diff}");
+        assert_eq!(
+            diff.contains("\n+kept\n"),
+            second.is_some(),
+            "{tag}: {diff}"
+        );
     }
 }
 

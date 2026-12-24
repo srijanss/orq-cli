@@ -4,6 +4,7 @@
 //! the review report, the web and the merge request read one source. A failure of the review itself
 //! is recorded as "review unavailable" and never fails the run.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
@@ -610,6 +611,96 @@ pub(crate) fn diff_between(dir: &Path, base_sha: &str, head_sha: &str) -> Result
 /// already in the target branch.
 const BEFORE_FILE: &str = "delivery-review-before.diff";
 
+/// What stands in for a line of an earlier round's changes that is no longer in the code.
+const GONE: &str = "[text no longer in the code]";
+
+/// The changes from `base_sha` to `head_sha`, with the text of only the lines that the same file still has at
+/// `now`: what a later round removed may be a secret, and be the reason it was removed.
+fn changes_still_there(
+    dir: &Path,
+    base_sha: &str,
+    head_sha: &str,
+    now: &str,
+) -> Result<String, String> {
+    // Paths and submodules are printed one way, whatever the repository's own settings say.
+    let changes = git_said(
+        dir,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--irreversible-delete",
+            "--submodule=short",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            &format!("{base_sha}..{head_sha}"),
+        ],
+    )?;
+    let lines_now = |path: &str| -> HashSet<String> {
+        let file = git_said(dir, &["cat-file", "blob", &format!("{now}:{path}")]);
+        let file = file.unwrap_or_default();
+        file.split('\n').map(str::to_string).collect()
+    };
+    let mut still_there = HashSet::new();
+    // The lines of the hunk still to come: a line within one is content, also when it looks like a header.
+    let (mut old, mut new) = (0usize, 0usize);
+    let mut shown = Vec::new();
+    for line in changes.split('\n') {
+        if old > 0 || new > 0 {
+            let kind = line.chars().next().unwrap_or(' ');
+            if kind == '\\' {
+                shown.push(line.to_string());
+                continue;
+            }
+            if kind != '+' {
+                old = old.saturating_sub(1);
+            }
+            if kind != '-' {
+                new = new.saturating_sub(1);
+            }
+            let text = line.get(kind.len_utf8()..).unwrap_or_default();
+            shown.push(if text.is_empty() || still_there.contains(text) {
+                line.to_string()
+            } else {
+                format!("{kind}{GONE}")
+            });
+        } else if line.starts_with("@@ ") {
+            let (numbers, lines) = hunk_header(line);
+            (old, new) = lines;
+            shown.push(numbers.to_string());
+        } else {
+            if line.starts_with("diff --git ") {
+                still_there.clear();
+            } else if let Some(path) = line.strip_prefix("+++ b/") {
+                // Git ends a path that has a space with a tab.
+                still_there = lines_now(path.strip_suffix('\t').unwrap_or(path));
+            }
+            shown.push(line.to_string());
+        }
+    }
+    Ok(shown.join("\n"))
+}
+
+/// The line numbers of a hunk's header, without the content git puts after them, and how many lines the hunk
+/// has of the old and the new file. A header that cannot be read has no end, so that all after it is hidden.
+fn hunk_header(line: &str) -> (&str, (usize, usize)) {
+    let unread = ("@@ @@", (usize::MAX, usize::MAX));
+    let Some(end) = line[3..].find(" @@") else {
+        return unread;
+    };
+    let mut lines = line[3..3 + end].split(' ').map(|range| {
+        let count = range.split_once(',').map_or("1", |(_, count)| count);
+        count.parse().ok()
+    });
+    match (lines.next().flatten(), lines.next().flatten()) {
+        (Some(old), Some(new)) => (&line[..3 + end + 3], (old, new)),
+        _ => unread,
+    }
+}
+
 /// The prompt section on how to see the code from before the first round of `record`'s work: that of
 /// `diff`'s base, without what earlier rounds already merged brought into it.
 fn code_before_the_run(
@@ -631,7 +722,7 @@ fn code_before_the_run(
                 continue;
             }
         };
-        match diff_between(&record.worktree, &base, &head) {
+        match changes_still_there(&record.worktree, &base, &head, &diff.head_sha) {
             Ok(changes) => {
                 first_base.get_or_insert_with(|| base.clone());
                 merged.push_str(&format!(
@@ -649,11 +740,14 @@ fn code_before_the_run(
         diff.base_sha
     );
     if let Some(first_base) = first_base {
+        let merged = orq_core::redact::redact(&merged);
         let file = store.write_run_file(&record.run_id, BEFORE_FILE, merged.as_bytes())?;
         said.push_str(&format!(
             "That commit already holds what earlier rounds of this work changed, the first of them from \
              commit {first_base}: {} has the changes of each of them. What they brought in is not old: it \
-             counts as caused by the run. What others changed there is not the run's.\n",
+             counts as caused by the run. What others changed there is not the run's. That file hides the \
+             text of lines that are no longer in the code, and says \"{GONE}\" for each: answer \"cannot \
+             tell\" when only that text would settle where a problem comes from.\n",
             file.display()
         ));
     }
