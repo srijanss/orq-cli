@@ -28,6 +28,12 @@ const ASKED_WITHIN: u64 = 60;
 const ADVISED_WITHIN: u64 = 2 * 60 * 60;
 /// How long after a stop a resume may still wait to be started, in seconds: for a slot, say.
 const STARTABLE_WITHIN: u64 = 4 * 60 * 60;
+/// How long a server that just started may still take over a stop whose time is up, in seconds: nobody looked
+/// at it while no server ran.
+const CAUGHT_UP_WITHIN: u64 = 30 * 60;
+/// Once a stop was held this long, in seconds, a server that just started has only [`ASKED_WITHIN`] for it, so
+/// that one that keeps restarting does not hold it for ever.
+const HELD_WITHIN: u64 = 24 * 60 * 60;
 
 /// How often a run is resumed by itself, over all the runs it continued as.
 const RESUMES: usize = 2;
@@ -174,11 +180,18 @@ pub fn stopped_run_step(
         }
         _ => return Ok(StopStep::Gone),
     }
-    let waited = look.now.saturating_sub(held.held_at.max(look.since));
+    let held_for = look.now.saturating_sub(held.held_at);
+    let served_for = look.now.saturating_sub(look.since);
+    let catch_up = if held_for < HELD_WITHIN {
+        CAUGHT_UP_WITHIN
+    } else {
+        ASKED_WITHIN
+    };
+    let time_is_up = |within: u64| held_for >= within && served_for >= within.min(catch_up);
     // A process that died before it wrote the ending left its last event as one.
     let cut_off = || {
         let mut latest = events.iter().rev();
-        latest.find(|event| event.kind != LEFT_STOPPED && waited >= ASKED_WITHIN)
+        latest.find(|event| event.kind != LEFT_STOPPED && time_is_up(ASKED_WITHIN))
     };
     let Some(ending) = last_ending(&events).or_else(cut_off) else {
         return Ok(StopStep::Wait);
@@ -230,19 +243,19 @@ pub fn stopped_run_step(
     }
     let advice = match run_advice(store, &held.run_id) {
         Ok(advice) => advice,
-        Err(_) if waited < ASKED_WITHIN => return Ok(StopStep::Wait),
+        Err(_) if !time_is_up(ASKED_WITHIN) => return Ok(StopStep::Wait),
         Err(err) => return stay(format!("its advice could not be read: {err}")),
     };
     match advice {
         Some(advice) if advice["status"] == "working" => {
-            if waited < ADVISED_WITHIN {
-                Ok(StopStep::Wait)
-            } else {
+            if time_is_up(ADVISED_WITHIN) {
                 stay("there is no advice: it took too long".to_string())
+            } else {
+                Ok(StopStep::Wait)
             }
         }
         Some(advice) if advice["current"] == true => match followed(&advice) {
-            Ok(_) if waited >= STARTABLE_WITHIN => stay(
+            Ok(_) if time_is_up(STARTABLE_WITHIN) => stay(
                 "orq could not resume it by itself for hours: no run could be started, or its project not read"
                     .to_string(),
             ),
@@ -252,7 +265,7 @@ pub fn stopped_run_step(
             }),
             Err(why) => stay(why),
         },
-        _ if waited < ASKED_WITHIN => Ok(StopStep::Wait),
+        _ if !time_is_up(ASKED_WITHIN) => Ok(StopStep::Wait),
         _ => stay("there is no advice on it".to_string()),
     }
 }

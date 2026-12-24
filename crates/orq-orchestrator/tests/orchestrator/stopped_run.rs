@@ -55,11 +55,11 @@ fn advised(w: &World, run: &str, mut adviser: FakeAdviser) {
 /// is `on`.
 fn step_of(w: &World, run: &str, later: u64, on: bool) -> StopStep {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let look = StopLook {
-        on,
-        now: now.as_secs() + later,
-        since: 0,
-    };
+    let now = now.as_secs() + later;
+    look_at(w, run, StopLook { on, now, since: 0 })
+}
+
+fn look_at(w: &World, run: &str, look: StopLook) -> StopStep {
     let held = held_stop(&w.store, run).unwrap().unwrap();
     stopped_run_step(&w.store, &held, look).unwrap()
 }
@@ -215,6 +215,42 @@ fn a_stopped_run_is_resumed_as_its_advice_says_or_left_to_its_owner_with_why() {
     block(&w);
     advise(&w, json!({}));
     assert!(why(step(&w)).contains("pause"));
+}
+
+#[test]
+fn a_server_that_restarts_puts_the_end_of_a_stops_wait_off_only_a_little() {
+    const MINUTE: u64 = 60;
+    let working = world("restarts-working");
+    block(&working);
+    assert!(request_advice(&working.store, "run-1", None).unwrap());
+    let ready = world("restarts-ready");
+    block(&ready);
+    advise(&ready, json!({}));
+    // How long ago the run stopped and the server started, and whether the run is left to its owner.
+    let cases = [
+        (&working, 3 * HOUR, 5 * MINUTE, false),
+        (&working, 3 * HOUR, HOUR, true),
+        (&working, 30 * HOUR, 5 * MINUTE, true),
+        (&ready, 5 * HOUR, 5 * MINUTE, false),
+        (&ready, 5 * HOUR, HOUR, true),
+        (&ready, 30 * HOUR, 5 * MINUTE, true),
+    ];
+    let stopped = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    for (w, ago, up, left) in cases {
+        let now = stopped.as_secs() + ago;
+        let since = now - up;
+        let step = look_at(
+            w,
+            "run-1",
+            StopLook {
+                on: true,
+                now,
+                since,
+            },
+        );
+        let stays = matches!(step, StopStep::Stay { .. });
+        assert_eq!(stays, left, "{ago} s ago, up for {up} s: {step:?}");
+    }
 }
 
 /// The run is blocked and orq claimed the resume its advice is for.
