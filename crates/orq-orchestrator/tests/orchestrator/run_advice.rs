@@ -400,16 +400,7 @@ fn advice_needs_the_owner_when_a_resumed_run_stops_on_the_same_problem() {
     for (name, from, reason, needs_owner) in cases {
         let w = world(&format!("resumed-{name}"));
         end(&w, "failed", earlier);
-        let resumed = json!({"resumed_as": "run-2"});
-        append_event(&w.store, "run-1", "run.resumed", resumed);
-        end(&w, "resumed", "continued as run-2");
-        let next = RunRecord {
-            run_id: "run-2".to_string(),
-            ..w.store.load("run-1").unwrap()
-        };
-        w.store.create(&next).unwrap();
-        let carried = json!({"from": from, "sessions": []});
-        append_event(&w.store, "run-2", "run.sessions_carried", carried);
+        let next = resume(&w, "run-1", "run-2", from);
         record_run_completed(&w.store, &next, "failed", Some(reason)).unwrap();
         request_advice(&w.store, "run-2", None).unwrap();
 
@@ -424,6 +415,49 @@ fn advice_needs_the_owner_when_a_resumed_run_stops_on_the_same_problem() {
         // The session judges whether another reason is the same problem.
         let told = adviser.prompts[0].contains(earlier);
         assert_eq!(told, from == "run-1", "{name}");
+    }
+}
+
+/// Resumes `run` as `next`, which says that it carries on `from`.
+fn resume(w: &World, run: &str, next: &str, from: &str) -> RunRecord {
+    let stopped = w.store.load(run).unwrap();
+    append_event(&w.store, run, "run.resumed", json!({"resumed_as": next}));
+    let reason = format!("continued as {next}");
+    record_run_completed(&w.store, &stopped, "resumed", Some(&reason)).unwrap();
+    let next = RunRecord {
+        run_id: next.to_string(),
+        ..stopped
+    };
+    w.store.create(&next).unwrap();
+    let carried = json!({"from": from, "sessions": []});
+    append_event(&w.store, &next.run_id, "run.sessions_carried", carried);
+    next
+}
+
+#[test]
+fn a_long_reason_hides_no_earlier_stop_and_more_stops_than_are_shown_need_the_owner() {
+    for (stops, needs_owner) in [(2, false), (9, true)] {
+        let w = world(&format!("resumed-{stops}-times"));
+        end(&w, "failed", "the key is missing");
+        let mut run = resume(&w, "run-1", "run-2", "run-1");
+        for next in 3..=stops + 1 {
+            let long = "the network was down ".repeat(500);
+            record_run_completed(&w.store, &run, "failed", Some(&long)).unwrap();
+            run = resume(&w, &run.run_id, &format!("run-{next}"), &run.run_id);
+        }
+        record_run_completed(&w.store, &run, "failed", Some("a test failed")).unwrap();
+        request_advice(&w.store, &run.run_id, None).unwrap();
+
+        let mut answer = resume_answer();
+        answer["needs_owner"] = json!(false);
+        let mut adviser = FakeAdviser::answering(answer);
+        assert!(work(&w, &mut adviser));
+
+        let advice = run_advice(&w.store, &run.run_id).unwrap().unwrap();
+        assert_eq!(advice["needs_owner"], needs_owner, "{stops}: {advice}");
+        assert_eq!(advice["decision"].is_string(), needs_owner, "{stops}");
+        let oldest = adviser.prompts[0].contains("the key is missing");
+        assert_eq!(oldest, !needs_owner, "{stops}");
     }
 }
 

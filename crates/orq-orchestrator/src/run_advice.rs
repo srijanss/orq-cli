@@ -64,7 +64,9 @@ const FINDINGS_LIMIT: usize = 16 * 1024;
 const SPECS_LIMIT: usize = 16 * 1024;
 const LEDGER_LIMIT: usize = 12 * 1024;
 const REASON_LIMIT: usize = 4 * 1024;
-const EARLIER_LIMIT: usize = 2 * 1024;
+/// How many of the stops a run was resumed from the session is given, and how much of the reason of each.
+const EARLIER_SHOWN: usize = 4;
+const EARLIER_LIMIT: usize = 512;
 const MESSAGES_LIMIT: usize = 16 * 1024;
 const NOTES_LIMIT: usize = 8 * 1024;
 /// How many logs the session is given, and how much of the end of each.
@@ -539,7 +541,8 @@ fn earlier_stops(store: &RunStore, run_id: &str) -> Result<Vec<EarlierStop>, Str
 }
 
 /// The decision to resume the run once more, when it was resumed before and stopped for the same reason
-/// again, or when that cannot be told. Another reason may still be the same problem: the session judges that.
+/// again, or when that cannot be told. Another reason may still be the same problem: the session judges that,
+/// of the stops it is given.
 fn resumed_in_vain(
     run_id: &str,
     summary: &RunSummary,
@@ -552,14 +555,19 @@ fn resumed_in_vain(
     };
     // A reason may name a file of its own run.
     let plain = |reason: &str, run_id: &str| reason.replace(run_id, "").trim().to_string();
-    let now = plain(summary.reason.as_deref()?, run_id);
-    earlier
-        .iter()
-        .filter_map(|stop| Some(plain(stop.reason.as_deref()?, &stop.run_id)))
-        .any(|before| before == now)
-        .then_some(
+    let now = summary.reason.as_deref().map(|now| plain(now, run_id));
+    let same = |stop: &EarlierStop| {
+        let before = stop.reason.as_deref();
+        now.is_some() && before.map(|before| plain(before, &stop.run_id)) == now
+    };
+    if earlier.iter().any(same) {
+        return Some(
             "Whether to resume the run again: it was resumed before and stopped on the same problem.",
-        )
+        );
+    }
+    (earlier.len() > EARLIER_SHOWN).then_some(
+        "Whether to resume the run again: it stopped too many times before to compare them all.",
+    )
 }
 
 /// The fields of the advice in `text`, redacted; or why it is not advice. `again` is the owner's decision a
@@ -879,11 +887,13 @@ fn prompt(
         summary.reason.as_deref().unwrap_or("None was given."),
     ));
     let earlier = match earlier {
+        Ok(stops) if stops.is_empty() => "None.\n".to_string(),
         Ok(stops) => stops
             .iter()
+            .take(EARLIER_SHOWN)
             .map(|stop| {
                 let reason = stop.reason.as_deref().unwrap_or("None was given.");
-                format!("- {}\n", redact(&hidden(reason)))
+                format!("- {}\n", shortened(&redact(&hidden(reason)), EARLIER_LIMIT))
             })
             .collect(),
         Err(_) => "They could not be read.\n".to_string(),
@@ -942,8 +952,8 @@ fn prompt(
          - chooses between options the feature's description leaves open.\n\n\
          It is also true when the run was resumed before and stopped again on the same problem: compare the \
          reason with those of its earlier stops below. Otherwise it is false when the resume only fixes a \
-         failed check, retries after an outside failure or follows what the description already says. \"{DISCARD}\" and \"{NEEDS_SHELL}\" always need the owner. When you \
-         are unsure, it is true.\n\
+         failed check, retries after an outside failure or follows what the description already says. \
+         \"{DISCARD}\" and \"{NEEDS_SHELL}\" always need the owner. When you are unsure, it is true.\n\
          When it is true, \"decision\" names what the owner decides by following you, in one plain sentence. \
          When it is false, leave \"decision\" out.\n\
          \n# Suggested feature\n\n\
@@ -968,7 +978,6 @@ fn prompt(
          \n# Diff\n\nWork that was not committed is not in it.\n\n{diff}",
         state = summary.phase.as_str(),
         reason = shortened(&reason, REASON_LIMIT),
-        earlier = shortened(&earlier, EARLIER_LIMIT),
         findings = open_findings(record, checkout),
         specs = features_shown(&brief.specs, usize::MAX, SPECS_LIMIT),
         ledger = features_shown(&brief.ledger, LEDGER_LINE_LIMIT, LEDGER_LIMIT),
