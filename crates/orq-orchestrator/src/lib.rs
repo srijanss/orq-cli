@@ -49,6 +49,7 @@ mod run_status;
 mod session_files;
 mod session_references;
 mod session_settings;
+mod settled_findings;
 mod setup;
 mod start_limits;
 mod stop;
@@ -209,6 +210,7 @@ pub use session_settings::{
     write_needs_input_hook, write_run_permissions, write_session_settings,
     write_tdd_edit_guard_hook, RunPermissions,
 };
+pub use settled_findings::{record_settled_findings, settled_reopened_features};
 pub use setup::{plan_setup, run_setup, run_setup_with_env, SetupError, SetupFailure, SetupPlan};
 pub use start_limits::{
     disk_refusal, free_disk, limit_refusal, machine_disk_refusal, machine_limit_refusal,

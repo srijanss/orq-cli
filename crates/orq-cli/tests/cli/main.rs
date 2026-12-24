@@ -92,6 +92,7 @@ mod run_resume_answer_after_ci_failure;
 mod run_resume_paused_command;
 mod run_resume_side_effects;
 mod run_reviewer_switch_between_harnesses;
+mod run_settled_findings;
 mod run_stop_command;
 mod run_stop_ends_children;
 mod run_verify_keeps_in_progress;

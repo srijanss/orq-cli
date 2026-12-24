@@ -436,6 +436,33 @@ fn only_an_accepted_merge_local_run_can_be_merged_after_its_accept() {
 }
 
 #[test]
+fn an_accept_completes_a_reopened_feature_whose_finding_was_settled() {
+    let cases = [
+        ("merge-local", Delivery::MergeLocal, vec!["COM-02", "leak"]),
+        // A review-delivered run's own features are the pipeline's to complete.
+        ("review-delivered", Delivery::Review, vec!["leak"]),
+    ];
+    for (tag, delivery, expected) in cases {
+        let w = world(&format!("settled-{tag}"), delivery);
+        fs::write(w.repo.join(".git/info/exclude"), ".tdd-*\n").unwrap();
+        fs::write(w.worktree.join(".tdd-review-findings.json"), "{}").unwrap();
+        let reopened = serde_json::json!({"feature": "leak", "finding": "leak", "round": 2});
+        w.store
+            .append_event(&event("ledger.finding_reopened", reopened))
+            .unwrap();
+        let complete = |_: &str, features: &[String], _: &str| Ok(features.to_vec());
+
+        accept_run_delivering(&w.store, "run-1", "web", &|_: &Path| Ok(()), &complete).unwrap();
+
+        assert_eq!(
+            payloads(&w.store, "ledger.completed_by_run"),
+            vec![serde_json::json!({ "features": expected })],
+            "{tag}"
+        );
+    }
+}
+
+#[test]
 fn a_review_delivered_run_still_ends_review_ready_without_merging() {
     let w = world("review", Delivery::Review);
     let main = git(&w.repo, &["rev-parse", "main"]);

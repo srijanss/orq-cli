@@ -104,6 +104,7 @@ mod session_permissions;
 mod session_settings;
 mod session_settings_mcpctl_names;
 mod session_settings_scripts;
+mod settled_findings;
 mod stop_run;
 mod stopped_owner_ends_children;
 mod stopped_run;

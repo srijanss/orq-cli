@@ -1,0 +1,91 @@
+//! The features orq set back to pending for a reopened finding whose finding is no longer open: the
+//! session left it as it is, so no fix completes the feature again and the run's delivery does.
+
+use std::collections::HashSet;
+
+use crate::ledger_events::record_ledger_features;
+use crate::store::{RunRecord, RunStore, StoreError};
+
+/// The event `orq_features` records when it sets a feature back to pending for a finding.
+const REOPENED: &str = "ledger.finding_reopened";
+
+/// What was settled while the worktree was still there to read.
+const SETTLED: &str = "ledger.findings_settled";
+
+/// Each feature `run_id`, or a run it was resumed from, set back to pending for a finding that the
+/// review records in its worktree no longer have open; once the worktree is gone, as last recorded.
+/// The caller leaves out those a later run took. What cannot be read is said and settles nothing.
+pub fn settled_reopened_features(store: &RunStore, run_id: &str) -> Vec<String> {
+    read_settled(store, run_id).unwrap_or_else(|why| {
+        eprintln!("orq: {run_id}: cannot tell which reopened findings are settled: {why}");
+        Vec::new()
+    })
+}
+
+/// Records what is settled now, before `record`'s worktree goes. Best effort: a failure is said.
+pub fn record_settled_findings(store: &RunStore, record: &RunRecord) {
+    if !record.worktree.is_dir() {
+        return;
+    }
+    let settled = settled_reopened_features(store, &record.run_id);
+    // An empty record replaces an earlier one, whose finding may have been raised again since.
+    let recorded_before = store
+        .events(&record.run_id)
+        .is_ok_and(|events| events.iter().any(|e| e.kind == SETTLED));
+    if settled.is_empty() && !recorded_before {
+        return;
+    }
+    if let Err(err) = record_ledger_features(store, record, SETTLED, &settled) {
+        eprintln!(
+            "orq: {}: cannot record its settled findings: {err:?}",
+            record.run_id
+        );
+    }
+}
+
+fn read_settled(store: &RunStore, run_id: &str) -> Result<Vec<String>, String> {
+    let text = |err: StoreError| format!("{err:?}");
+    let record = store.load(run_id).map_err(text)?;
+    if !record.worktree.is_dir() {
+        let events = store.events(run_id).map_err(text)?;
+        let last = events.iter().rev().find(|e| e.kind == SETTLED);
+        return Ok(last
+            .and_then(|e| e.payload["features"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_string))
+            .collect());
+    }
+    let mut runs = crate::discard::resumed_from(store, run_id).map_err(text)?;
+    runs.push(run_id.to_string());
+    let mut reopened: Vec<(String, String)> = Vec::new();
+    for run in runs {
+        for event in store.events(&run).map_err(text)? {
+            if event.kind != REOPENED {
+                continue;
+            }
+            let (Some(feature), Some(finding)) = (
+                event.payload["feature"].as_str(),
+                event.payload["finding"].as_str(),
+            ) else {
+                continue;
+            };
+            let entry = (feature.to_string(), finding.to_string());
+            if !reopened.contains(&entry) {
+                reopened.push(entry);
+            }
+        }
+    }
+    if reopened.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(open) = crate::review_escalation::open_finding_ids(&record.worktree)? else {
+        return Ok(Vec::new());
+    };
+    let open: HashSet<&str> = open.iter().map(String::as_str).collect();
+    Ok(reopened
+        .into_iter()
+        .filter(|(_, finding)| !open.contains(finding.as_str()))
+        .map(|(feature, _)| feature)
+        .collect())
+}

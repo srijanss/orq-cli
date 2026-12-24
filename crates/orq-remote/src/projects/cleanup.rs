@@ -343,7 +343,7 @@ impl StoreProjects {
             let outcome = match stopped {
                 Some(earlier) => Step::skipped(format!("{} did not finish", step_name(earlier))),
                 None => match step {
-                    "complete_feature" => self.complete_feature(root, record),
+                    "complete_feature" => self.complete_feature(root, store, record),
                     "delete_worktree" => delete_worktree(root, record, remote, &target),
                     "delete_branch" => delete_branch(root, record, remote, &target),
                     _ => self.pull_target(id, root, store, record, remote, &target),
@@ -358,8 +358,9 @@ impl StoreProjects {
         Ok(())
     }
 
-    /// Marks the run's feature completed in the project's ledger, after snapshotting the ledger.
-    fn complete_feature(&self, root: &Path, record: &RunRecord) -> Step {
+    /// Marks the run's feature completed in the project's ledger, after snapshotting the ledger, and with
+    /// it those orq reopened for a finding since settled, which the run's record then names.
+    fn complete_feature(&self, root: &Path, store: &RunStore, record: &RunRecord) -> Step {
         let ledger = match orq_git::resolve_project(root) {
             Ok(git) => orq_features::ledger_path(&git),
             Err(error) => return Step::failed(format!("the project could not be read: {error:?}")),
@@ -368,12 +369,34 @@ impl StoreProjects {
             Ok(snapshot) => snapshot,
             Err(why) => return Step::failed(format!("the ledger could not be snapshotted: {why}")),
         };
-        match orq_features::complete_run_features(
-            &ledger,
-            std::slice::from_ref(&record.feature_id),
-            &utc_now(),
-        ) {
+        let settled = orq_orchestrator::settled_reopened_features(store, &record.run_id);
+        let settled = orq_orchestrator::features_no_later_run_took(store, &record.run_id, &settled)
+            .unwrap_or_else(|err| {
+                eprintln!("orq: cannot tell whether a later run took {settled:?}: {err}");
+                Vec::new()
+            });
+        let mut features = vec![record.feature_id.clone()];
+        features.extend(settled.iter().cloned());
+        match orq_features::complete_run_features(&ledger, &features, &utc_now()) {
             Ok(set) => {
+                let named: Vec<String> = set
+                    .iter()
+                    .filter(|name| settled.contains(name))
+                    .cloned()
+                    .collect();
+                if !named.is_empty() {
+                    if let Err(err) = orq_orchestrator::record_ledger_features(
+                        store,
+                        record,
+                        "ledger.completed_by_run",
+                        &named,
+                    ) {
+                        eprintln!(
+                            "orq: {}: cannot record its completed features: {err:?}",
+                            record.run_id
+                        );
+                    }
+                }
                 let reason = set
                     .is_empty()
                     .then(|| format!("{} was already completed", record.feature_id));

@@ -1447,16 +1447,21 @@ fn hand_back_features(store: &RunStore, record: &RunRecord, ledger: &Path, featu
 /// At a delivered ending, as one ledger save: each of the run's `features` still `pending` or
 /// `in_progress` or `awaiting_delivery` on its branch, and each feature its sessions started (the
 /// extra features and those of its fix sessions) `in_progress` or `awaiting_delivery` on its branch,
-/// becomes `completed`, its work being delivered; recorded as `ledger.completed_by_run`. A feature a
-/// later run took is left to that run. Best effort: a failure is said and changes nothing else about
-/// how the run ended.
+/// becomes `completed`, its work being delivered; so does a feature reopened for a finding since
+/// settled. Recorded as `ledger.completed_by_run`. A feature a later run took is left to that run.
+/// Best effort: a failure is said and changes nothing else about how the run ended.
 fn complete_delivered_features(
     store: &RunStore,
     record: &RunRecord,
     ledger: &Path,
     features: &[String],
 ) {
-    let free = features_no_later_run_took(store, record, features);
+    let mut features = features.to_vec();
+    features.extend(orq_orchestrator::settled_reopened_features(
+        store,
+        &record.run_id,
+    ));
+    let free = features_no_later_run_took(store, record, &features);
     let mut added = extra_features_recorded(store, &record.run_id).unwrap_or_else(|err| {
         eprintln!(
             "orq: cannot read which features the sessions of {} added: {err:?}",

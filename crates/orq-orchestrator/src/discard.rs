@@ -527,7 +527,7 @@ fn names_feature(subject: &str, feature: &str) -> bool {
 
 /// The runs `run_id` carried on from, as its fix-session features or its sessions record them: the
 /// run it resumed, the run that one resumed, and so on, whichever record each run left.
-fn resumed_from(store: &RunStore, run_id: &str) -> Result<Vec<String>, StoreError> {
+pub(crate) fn resumed_from(store: &RunStore, run_id: &str) -> Result<Vec<String>, StoreError> {
     let carries = |kind: &str| kind == crate::fix_features::ADDED || kind == "run.sessions_carried";
     let mut runs: Vec<String> = Vec::new();
     let mut next = vec![run_id.to_string()];

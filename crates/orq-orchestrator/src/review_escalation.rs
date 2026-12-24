@@ -219,6 +219,30 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
+/// The ids of the findings the review records in `worktree` have open, in any scope. `None` when
+/// there are no records, and an error when they cannot be read.
+pub(crate) fn open_finding_ids(worktree: &Path) -> Result<Option<Vec<String>>, String> {
+    let Some(records) = read_json(&worktree.join(FINDINGS_FILE))? else {
+        return Ok(None);
+    };
+    let Some(scopes) = records.as_object() else {
+        return Err(format!("{FINDINGS_FILE} is not a JSON object"));
+    };
+    let mut open = Vec::new();
+    for entries in scopes.values() {
+        let Some(entries) = entries.as_array() else {
+            return Err(format!("a scope of {FINDINGS_FILE} is not a list"));
+        };
+        open.extend(
+            entries
+                .iter()
+                .filter(|f| text(f, "status") == Some("open"))
+                .filter_map(|f| text(f, "id").map(str::to_string)),
+        );
+    }
+    Ok(Some(open))
+}
+
 /// The review loop's round limit: the one orq set for the run (a quick fix's one round), whatever the
 /// config says; else `reviewers.maxRounds` in the worktree's TDD config, which the TDD server escalates
 /// at; [`DEFAULT_ROUND_LIMIT`] when it sets no positive whole number there, or has no config it can read.

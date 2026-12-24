@@ -57,6 +57,8 @@ pub fn cleanup_worktree(
             true,
         );
     }
+    // Its review records go with it.
+    crate::settled_findings::record_settled_findings(store, &record);
     let worktree = record.worktree.to_string_lossy().into_owned();
     // Run from the repository's own git dir: the worktree being removed cannot be the working directory.
     // No --force: git itself refuses a locked or modified worktree.

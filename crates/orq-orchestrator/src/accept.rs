@@ -335,11 +335,17 @@ fn accept_or_merge(
         record_accept_failed(store, &record, why, log.as_deref())?;
     }
     let (ending, note, said) = match outcome? {
-        Delivered::ReviewReady => (
-            "review_ready",
-            "accepted: tests passed".to_string(),
-            format!("Accepted {run_id}: its tests pass and it is review ready"),
-        ),
+        Delivered::ReviewReady => {
+            let mut said = format!("Accepted {run_id}: its tests pass and it is review ready");
+            // The run stopped short of delivering, so its delivery has not completed these.
+            let settled = crate::settled_findings::settled_reopened_features(store, run_id);
+            if !settled.is_empty() {
+                if let Some(note) = complete_features(store, &record, complete, &settled) {
+                    said.push_str(&format!("; {note}"));
+                }
+            }
+            ("review_ready", "accepted: tests passed".to_string(), said)
+        }
         Delivered::Merged { head_sha, note } => {
             let target = &record.target_branch;
             let mut said = format!(
@@ -436,28 +442,41 @@ fn finish_merged(
         }
         Err(err) => notes.push(format!("its worktree could not be removed: {err:?}")),
     }
-    let members = store
+    let mut members = store
         .events(&record.run_id)
         .map(|events| crate::resume::members_of(record, &events))
         .unwrap_or_else(|_| vec![record.feature_id.clone()]);
-    let free = crate::discard::features_no_later_run_took(store, &record.run_id, &members);
+    members.extend(crate::settled_findings::settled_reopened_features(
+        store,
+        &record.run_id,
+    ));
+    notes.extend(complete_features(store, record, complete, &members));
+    (!notes.is_empty()).then(|| notes.join("; "))
+}
+
+/// Sets those of `features` no later run took completed, and records the ones set. Best effort: what
+/// went wrong is returned to be said.
+fn complete_features(
+    store: &RunStore,
+    record: &crate::store::RunRecord,
+    complete: &CompleteFeatures<'_>,
+    features: &[String],
+) -> Option<String> {
+    let free = crate::discard::features_no_later_run_took(store, &record.run_id, features);
     match free
         .and_then(|free| complete(&record.project_id, &free, &crate::implement::now_rfc3339()))
     {
-        Ok(completed) if completed.is_empty() => {}
-        Ok(completed) => {
-            if let Err(err) = crate::ledger_events::record_ledger_features(
-                store,
-                record,
-                "ledger.completed_by_run",
-                &completed,
-            ) {
-                notes.push(format!("cannot record its completed features: {err:?}"));
-            }
-        }
-        Err(err) => notes.push(format!("its features could not be set completed: {err}")),
+        Ok(completed) if completed.is_empty() => None,
+        Ok(completed) => crate::ledger_events::record_ledger_features(
+            store,
+            record,
+            "ledger.completed_by_run",
+            &completed,
+        )
+        .err()
+        .map(|err| format!("cannot record its completed features: {err:?}")),
+        Err(err) => Some(format!("its features could not be set completed: {err}")),
     }
-    (!notes.is_empty()).then(|| notes.join("; "))
 }
 
 fn test_and_confirm(

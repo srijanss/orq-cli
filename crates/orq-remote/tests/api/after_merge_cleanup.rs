@@ -296,6 +296,34 @@ fn clean_up_runs_the_steps_in_order_and_records_each() {
     );
 }
 
+#[test]
+fn clean_up_completes_a_reopened_feature_whose_finding_was_settled() {
+    let s = setup("cleanup-settled", |_| {});
+    write_ledger(
+        &s.repo,
+        &[("COM-01", "in_progress", &[]), ("leak", "pending", &[])],
+    );
+    std::fs::write(s.repo.join(".git/info/exclude"), ".tdd-*\n.claude/\n").unwrap();
+    std::fs::write(s.worktree.join(".tdd-review-findings.json"), "{}").unwrap();
+    let store = RunStore::new(&s.roots.state);
+    let reopened = json!({"feature": "leak", "finding": "leak", "round": 2});
+    event(&store, "ledger.finding_reopened", reopened);
+    merge_on_forge(&s);
+    mr(&s, ProviderState::Merged);
+
+    clean_up(&s);
+
+    assert_eq!(ledger_status(&s, "leak"), "completed");
+    let recorded = store.events(RUN).unwrap();
+    assert!(
+        recorded
+            .iter()
+            .any(|e| e.kind == "ledger.completed_by_run"
+                && e.payload == json!({"features": ["leak"]})),
+        "the run's record names it"
+    );
+}
+
 /// The step `step` of `card`.
 fn step<'a>(card: &'a Value, step: &str) -> &'a Value {
     card["steps"]
