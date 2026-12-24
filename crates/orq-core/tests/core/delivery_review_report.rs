@@ -430,7 +430,9 @@ fn a_finding_keeps_its_plain_sentence_and_what_it_puts_at_risk() {
         (Some("none"), Some("none")),
         // Not a known risk and not "none": still a risk.
         (Some("privacy"), Some("other")),
-        (None, None),
+        // Saying nothing usable is not saying there is none.
+        (Some(""), Some("other")),
+        (None, Some("other")),
     ];
     for (said, kept) in cases {
         let mut finding = acted("testing", "medium", "optional");

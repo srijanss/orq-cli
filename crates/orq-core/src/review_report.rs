@@ -464,11 +464,10 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
         if let Some(plain) = non_empty(&finding["plain"]) {
             kept["plain"] = json!(plain);
         }
-        // A risk the review does not know is still one: only "none" says there is none.
-        if let Some(risk) = non_empty(&finding["risk"]) {
-            let known = FINDING_RISKS.contains(&risk.as_str());
-            kept["risk"] = json!(if known { risk.as_str() } else { "other" });
-        }
+        // Only "none" says there is no risk: one left out or not known is still one. A review
+        // with no risk at all is then one stored before findings named it.
+        let risk = non_empty(&finding["risk"]).filter(|r| FINDING_RISKS.contains(&r.as_str()));
+        kept["risk"] = json!(risk.unwrap_or_else(|| "other".to_string()));
         findings.push(kept);
     }
     let where_to_look: Vec<Value> = answer["where_to_look"]
