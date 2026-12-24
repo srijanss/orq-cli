@@ -133,6 +133,8 @@ pub enum StoreError {
     NotFound(String),
     Io(std::io::Error),
     Corrupt(String),
+    /// A coding session was ended at its working-time limit: the reason the run stops with.
+    SessionLimit(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -152,6 +154,7 @@ impl std::fmt::Display for StoreError {
             StoreError::NotFound(id) => write!(f, "run {id} not found"),
             StoreError::Io(err) => write!(f, "run store I/O error: {err}"),
             StoreError::Corrupt(why) => write!(f, "run record is corrupt: {why}"),
+            StoreError::SessionLimit(reason) => f.write_str(reason),
         }
     }
 }

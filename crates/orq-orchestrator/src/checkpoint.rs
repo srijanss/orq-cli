@@ -199,19 +199,22 @@ pub fn mid_rebase_refusal(run_id: &str, worktree: &std::path::Path) -> String {
 }
 
 /// The commit a run's rebase was replaying onto when it stopped on a conflict, if the run then
-/// blocked on it: its last rebase event is `rebase.conflict`, followed by `run.blocked`.
+/// blocked on it, or failed on it as a fix session ended at its limit leaves it: its last rebase
+/// event is `rebase.conflict`, followed by `run.blocked` or `run.failed`.
 pub fn blocked_on_conflict(events: &[Event]) -> Option<String> {
     pending_conflict(events)?.payload["onto"]
         .as_str()
         .map(str::to_string)
 }
 
-/// The `rebase.conflict` event a run blocked on, if it did: its last rebase event, followed by
-/// `run.blocked`.
+/// The `rebase.conflict` event a run ended on, if it did: its last rebase event, followed by
+/// `run.blocked` or `run.failed`.
 fn pending_conflict(events: &[Event]) -> Option<&Event> {
     let last = events.iter().rposition(|e| e.kind.starts_with("rebase."))?;
     if events[last].kind != "rebase.conflict"
-        || !events[last + 1..].iter().any(|e| e.kind == "run.blocked")
+        || !events[last + 1..]
+            .iter()
+            .any(|e| matches!(e.kind.as_str(), "run.blocked" | "run.failed"))
     {
         return None;
     }

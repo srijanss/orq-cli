@@ -108,8 +108,8 @@ pub use handoff::{
     PlanItem, HANDOFF_FILE,
 };
 pub use implement::{
-    left_for_later, run_implement_stage, tasks_for_you, ImplementOutcome, ImplementSession,
-    LeftForLater,
+    left_for_later, run_implement_stage, run_implement_stage_within, tasks_for_you,
+    ImplementOutcome, ImplementSession, LeftForLater, WorkingTime,
 };
 pub use interrupted::{
     owner_is_alive_in, process_is_alive, process_is_alive_in, process_start_ticks_in,

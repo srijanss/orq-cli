@@ -5,11 +5,14 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::store::{Event, RunStore, StoreError};
 
 const STAGE: &str = "implement_and_review";
+/// How long a session nobody is at may work before it is ended. Fixed: no setting changes it.
+const SESSION_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
+const SESSION_LIMIT_REASON: &str = "the session reached the 4-hour limit and was ended; its work is kept in the worktree and the run can be resumed";
 /// What a harness needs to find its tools and its own configuration; the
 /// rest of the caller's environment (tokens, CI variables) is not passed on.
 const REQUIRED_ENV: [&str; 3] = ["PATH", "HOME", "TERM"];
@@ -47,6 +50,25 @@ pub fn run_implement_stage(
     run_session_stage(store, run_id, session, STAGE, 1)
 }
 
+/// [`run_implement_stage`] with another working-time limit, so a test need not wait for the real one.
+#[doc(hidden)]
+pub fn run_implement_stage_within(
+    store: &RunStore,
+    run_id: &str,
+    session: &ImplementSession<'_>,
+    limit: Duration,
+) -> Result<ImplementOutcome, StoreError> {
+    run_session(
+        store,
+        run_id,
+        session,
+        STAGE,
+        1,
+        serde_json::json!({}),
+        limit,
+    )
+}
+
 /// Run one harness session as `stage`, recording `stage.started` and
 /// `stage.completed` / `stage.failed` events numbered `attempt`.
 pub(crate) fn run_session_stage(
@@ -74,6 +96,28 @@ pub(crate) fn run_session_stage_with(
     stage: &str,
     attempt: u32,
     fields: serde_json::Value,
+) -> Result<ImplementOutcome, StoreError> {
+    run_session(
+        store,
+        run_id,
+        session,
+        stage,
+        attempt,
+        fields,
+        SESSION_LIMIT,
+    )
+}
+
+/// [`run_session_stage_with`], ending a session that has worked for `limit`. A session on a terminal
+/// has a person at it and no limit.
+fn run_session(
+    store: &RunStore,
+    run_id: &str,
+    session: &ImplementSession<'_>,
+    stage: &str,
+    attempt: u32,
+    fields: serde_json::Value,
+    limit: Duration,
 ) -> Result<ImplementOutcome, StoreError> {
     let record = store.load(run_id)?;
     let log = open_log(session.log)?;
@@ -186,7 +230,8 @@ pub(crate) fn run_session_stage_with(
                     ),
                 );
             }
-            let end = wait_for_session(child, session.exit_marker);
+            let limit = (!session.terminal).then_some(limit);
+            let end = wait_for_session(child, session.exit_marker, limit);
             // The rest of the output is written before the log is read, and nothing after the stage ends.
             if let Some(progress) = progress {
                 progress.finish();
@@ -211,7 +256,7 @@ pub(crate) fn run_session_stage_with(
     let finished = match &status {
         Ok(SessionEnd::Closed) => true,
         Ok(SessionEnd::Exited(status)) => status.success(),
-        Err(_) => false,
+        Ok(SessionEnd::TimedOut) | Err(_) => false,
     };
     let signal = match &status {
         Ok(SessionEnd::Exited(status)) => exit_signal(status),
@@ -232,8 +277,10 @@ pub(crate) fn run_session_stage_with(
                 describe_signal(signal)
             ),
         },
+        Ok(SessionEnd::TimedOut) => SESSION_LIMIT_REASON.to_string(),
         Err(err) => format!("could not start {}: {err}", session.program),
     };
+    let timed_out = matches!(status, Ok(SessionEnd::TimedOut));
     let (outcome, reason) = match status {
         _ if finished && reported.is_some() => (
             ImplementOutcome {
@@ -268,7 +315,7 @@ pub(crate) fn run_session_stage_with(
             },
             Some(ended.clone()),
         ),
-        Err(_) => (
+        Ok(SessionEnd::TimedOut) | Err(_) => (
             ImplementOutcome {
                 success: false,
                 exit_code: None,
@@ -299,6 +346,10 @@ pub(crate) fn run_session_stage_with(
         }
     };
     store.append_event(&closing)?;
+    // An error, not an outcome: no caller may go on to judge the work of a session ended part-way.
+    if timed_out {
+        return Err(StoreError::SessionLimit(SESSION_LIMIT_REASON.to_string()));
+    }
     // Notes from a session that finished are kept for the report; a failed stage already says why.
     if let Some(notes) = notes.filter(|_| outcome.success) {
         store.append_event(&event(
@@ -911,6 +962,36 @@ enum SessionEnd {
     Exited(std::process::ExitStatus),
     /// The marker appeared and orq closed the session.
     Closed,
+    /// The session had worked for its limit and orq ended it.
+    TimedOut,
+}
+
+/// The most one look at a running session adds to its working time. Looks are far closer together
+/// than this while the machine is awake, so a longer gap is time it was asleep, which some clocks
+/// count, a virtual machine's among them.
+const LONGEST_STEP: Duration = Duration::from_secs(1);
+
+/// How long a session has been working, from the looks at it.
+#[doc(hidden)]
+pub struct WorkingTime {
+    worked: Duration,
+    last: Instant,
+}
+
+impl WorkingTime {
+    pub fn since(start: Instant) -> Self {
+        Self {
+            worked: Duration::ZERO,
+            last: start,
+        }
+    }
+
+    /// The working time as of a look at `now`.
+    pub fn at(&mut self, now: Instant) -> Duration {
+        self.worked += now.saturating_duration_since(self.last).min(LONGEST_STEP);
+        self.last = now;
+        self.worked
+    }
 }
 
 /// How long a session is given to end by itself once it has written its marker.
@@ -920,9 +1001,12 @@ const MARKER_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 fn wait_for_session(
     child: crate::child_groups::TrackedChild,
     marker: Option<&Path>,
+    limit: Option<Duration>,
 ) -> std::io::Result<SessionEnd> {
     let mut seen: Option<std::time::Instant> = None;
+    let mut working = WorkingTime::since(Instant::now());
     loop {
+        let worked = working.at(Instant::now());
         // Looking does not reap, so the leader's id stays reserved until the group has been signalled.
         match child.has_exited() {
             Ok(false) => {}
@@ -943,6 +1027,10 @@ fn wait_for_session(
                 let _ = child.reap();
                 return Ok(SessionEnd::Closed);
             }
+        } else if limit.is_some_and(|limit| worked >= limit) {
+            end_group(child.id());
+            let _ = child.reap();
+            return Ok(SessionEnd::TimedOut);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }

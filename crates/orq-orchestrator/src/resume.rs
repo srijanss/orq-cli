@@ -557,7 +557,7 @@ fn plan(
         ));
     }
     let conflict_onto = match phase {
-        RunPhase::Blocked => crate::checkpoint::blocked_on_conflict(&events),
+        RunPhase::Blocked | RunPhase::Failed => crate::checkpoint::blocked_on_conflict(&events),
         _ => None,
     };
     let mid_rebase =

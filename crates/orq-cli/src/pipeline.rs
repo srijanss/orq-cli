@@ -1078,7 +1078,11 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         Err(err) => Report {
             run_id,
             ending: Ending::Failed,
-            detail: Some(format!("{err:?}")),
+            detail: Some(match &err {
+                // Already worded for the person who reads why the run stopped.
+                StoreError::SessionLimit(reason) => reason.clone(),
+                _ => format!("{err:?}"),
+            }),
             review_url: None,
             ci_green: None,
         },
@@ -3880,7 +3884,6 @@ fn stages(
                 &orq_features::ledger_path(options.project),
                 &completed,
             );
-            let outcome = outcome?;
             restore_target_files(
                 store,
                 record,
@@ -3910,6 +3913,8 @@ fn stages(
                 settings.rebase_generated.as_deref().unwrap_or_default(),
                 "implement_and_review",
             );
+            // Only now: a session ended at its limit is tidied up after like any other that failed.
+            let outcome = outcome?;
             if let Some(reason) = unanswered_need(store, run_id) {
                 return stopped(Ending::Blocked, reason).map(Some);
             }

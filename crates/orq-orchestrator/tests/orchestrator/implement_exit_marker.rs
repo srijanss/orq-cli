@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use orq_orchestrator::{run_implement_stage, ImplementSession, RunStore};
 
-use crate::support::implement_run;
+use crate::support::{commit_file, git, implement_run, remote_and_clone, run_record, scratch};
 
 fn setup(tag: &str) -> (RunStore, PathBuf) {
     let run = implement_run("orq-exit-marker", tag);
@@ -741,6 +741,87 @@ fn runs_that_say_they_resumed_each_other_list_their_tasks_once() {
         orq_orchestrator::tasks_for_you(&store, "run-1").unwrap(),
         ["tell support"]
     );
+}
+
+#[test]
+fn a_session_past_the_limit_is_ended_with_its_children_and_keeps_its_work() {
+    let (store, root) = setup("limit");
+    let marker = root.join("worktree/done.marker");
+    let pid = root.join("worktree/pid");
+    let work = root.join("worktree/work");
+    let args = args(&format!(
+        "echo half > {}; sleep 30 & echo $! > {}; wait",
+        work.display(),
+        pid.display()
+    ));
+
+    let error = orq_orchestrator::run_implement_stage_within(
+        &store,
+        "run-1",
+        &session(&root, &args, &marker),
+        Duration::from_secs(1),
+    )
+    .unwrap_err();
+
+    let orq_orchestrator::StoreError::SessionLimit(reason) = error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        reason.contains("4-hour limit") && reason.contains("resumed"),
+        "{reason}"
+    );
+    let last = store.events("run-1").unwrap().pop().unwrap();
+    assert_eq!(last.kind, "stage.failed");
+    assert_eq!(last.payload["reason"], reason);
+    assert!(killed_soon(&pid), "its child process still runs");
+    assert_eq!(fs::read_to_string(&work).unwrap(), "half\n");
+}
+
+/// A sleeping machine shows as one long gap between two looks at the session.
+#[test]
+fn time_the_machine_slept_does_not_count_towards_the_limit() {
+    let start = Instant::now();
+    let mut working = orq_orchestrator::WorkingTime::since(start);
+    let after = |millis| start + Duration::from_millis(millis);
+    assert_eq!(working.at(after(50)), Duration::from_millis(50));
+
+    let woken = 10 * 60 * 60 * 1000;
+    assert!(working.at(after(woken)) < Duration::from_secs(2));
+    assert!(working.at(after(woken + 50)) < Duration::from_secs(2));
+}
+
+/// A conflict-fix session ended at its limit leaves a failed run with its rebase still in progress.
+#[test]
+fn a_run_failed_in_the_middle_of_a_rebase_resumes_with_fix_conflicts() {
+    let root = scratch("orq-exit-marker", "resume-mid-rebase");
+    let (_remote, repo) = remote_and_clone(&root, "repo");
+    commit_file(&repo, "a.txt", "a\n", "base");
+    git(&repo, &["push", "-q", "origin", "HEAD:main"]);
+    let worktree = repo.join(".claude/worktrees/fix--COM-02");
+    let path = worktree.to_str().unwrap();
+    git(&repo, &["worktree", "add", "-q", "-b", "fix--COM-02", path]);
+    commit_file(&worktree, "a.txt", "mine\n", "edit a");
+    commit_file(&repo, "a.txt", "theirs\n", "target a");
+    git(&repo, &["push", "-q", "origin", "HEAD:main"]);
+    let store = RunStore::new(&root.join("state"));
+    store.create(&run_record("COM-02", &worktree)).unwrap();
+    let rebased = orq_orchestrator::rebase_onto_target(&store, "run-1", true).unwrap();
+    assert!(matches!(
+        rebased,
+        orq_orchestrator::RebaseOutcome::Conflict { .. }
+    ));
+    add_event(
+        &store,
+        "run-1",
+        0,
+        "run.failed",
+        "rebase_fix",
+        serde_json::json!({ "reason": "the session reached the 4-hour limit" }),
+    );
+
+    let checked = orq_orchestrator::check_group_resume_fixing(&store, &repo, "run-1", true);
+
+    assert_eq!(checked, Ok(()));
 }
 
 fn add_event(
