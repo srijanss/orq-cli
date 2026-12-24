@@ -185,7 +185,7 @@ impl Stopped {
     /// reached the owner's device.
     fn round(&self, minutes: u64) -> usize {
         let now = SystemTime::now() + Duration::from_secs(minutes * 60);
-        support::reached(self.projects.auto_resume_round(now, false))
+        self.projects.auto_resume_round(now, false)
     }
 
     /// How many notifications of what runs recorded since `watch` last looked reach the owner's device.
@@ -244,7 +244,7 @@ fn the_servers_rounds_resume_a_stopped_run_once_no_restart_is_pending() {
     p.start("r-1");
     p.block("r-1");
     p.advise(json!({}));
-    drop(p.projects.auto_resume_round(SystemTime::now(), true));
+    p.projects.auto_resume_round(SystemTime::now(), true);
     assert_eq!(p.resumed(), [], "the server is about to restart");
 
     let projects = Arc::new(support::provider_with(&p.s, Some(&p.launcher)));
@@ -300,6 +300,27 @@ fn the_owner_is_told_of_a_stop_once_it_stays_stopped_and_of_the_decision_it_need
     assert_eq!((p.pushed(&mut watch), p.round(5)), (0, 0), "told twice");
     assert_eq!(p.told(), ["r-1"]);
     assert_eq!(p.resumed(), []);
+}
+
+#[test]
+fn a_notice_that_could_not_be_sent_is_sent_by_the_next_server() {
+    let mut p = Stopped::new("auto-resume-unsent");
+    p.start("r-1");
+    p.block("r-1");
+    p.advise(json!({"needs_owner": true, "decision": "Drop the old API."}));
+    // Without its database the server cannot send a push.
+    let database = p.s.roots.database();
+    let aside = database.with_extension("aside");
+    std::fs::rename(&database, &aside).unwrap();
+    std::fs::create_dir(&database).unwrap();
+    assert_eq!(p.round(0), 0);
+    std::fs::remove_dir(&database).unwrap();
+    std::fs::rename(&aside, &database).unwrap();
+
+    p.projects = support::provider_with(&p.s, Some(&p.launcher));
+
+    assert_eq!((p.round(0), p.round(0)), (1, 0));
+    p.assert_told("r-1", "Drop the old API.");
 }
 
 #[test]

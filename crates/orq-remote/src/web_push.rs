@@ -465,22 +465,23 @@ pub struct PushEvent<'a> {
 /// the same run and kind was notified in the last five minutes. Returns how many devices were pushed to.
 /// A failure is never an error to the caller: a run must not feel a push service.
 pub fn notify(roots: &StorageRoots, event: &PushEvent) -> usize {
-    notify_claiming(roots, event, None)
+    notify_claiming(roots, event, None).unwrap_or(0)
 }
 
 /// Like [`notify`], but sent at most once ever for `event`'s run (or project) and `once`, which names what
-/// happened (a review merged, a review stale at one head), however often it is seen again.
-pub fn notify_once(roots: &StorageRoots, event: &PushEvent, once: &str) -> usize {
+/// happened (a review merged, a review stale at one head), however often it is seen again. An error when the
+/// database could not be used: nothing was sent then, and the caller may try again.
+pub fn notify_once(roots: &StorageRoots, event: &PushEvent, once: &str) -> std::io::Result<usize> {
     notify_claiming(roots, event, Some(once))
 }
 
-fn notify_claiming(roots: &StorageRoots, event: &PushEvent, once: Option<&str>) -> usize {
-    let Ok(store) = orq_core::store::Store::open(&roots.database()) else {
-        return 0;
-    };
-    let Ok(choices) = store.push_kind_choices() else {
-        return 0;
-    };
+fn notify_claiming(
+    roots: &StorageRoots,
+    event: &PushEvent,
+    once: Option<&str>,
+) -> std::io::Result<usize> {
+    let store = orq_core::store::Store::open(&roots.database())?;
+    let choices = store.push_kind_choices()?;
     let enabled = choices
         .iter()
         .find(|(kind, _)| kind == event.kind)
@@ -491,12 +492,12 @@ fn notify_claiming(roots: &StorageRoots, event: &PushEvent, once: Option<&str>) 
             .push_muted_projects()
             .is_ok_and(|muted| muted.iter().any(|p| p == event.project_id))
     {
-        return 0;
+        return Ok(0);
     }
-    let devices = match store.push_subscriptions() {
-        Ok(devices) if !devices.is_empty() => devices,
-        _ => return 0,
-    };
+    let devices = store.push_subscriptions()?;
+    if devices.is_empty() {
+        return Ok(0);
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -508,11 +509,8 @@ fn notify_claiming(roots: &StorageRoots, event: &PushEvent, once: Option<&str>) 
         Some(once) => (format!("{subject}#{once}"), i64::MAX),
         None => (subject, REPEAT_WINDOW_SECS),
     };
-    if !store
-        .claim_push(&subject, event.kind, now, window)
-        .unwrap_or(false)
-    {
-        return 0;
+    if !store.claim_push(&subject, event.kind, now, window)? {
+        return Ok(0);
     }
     let payload = serde_json::json!({ "kind": event.kind, "project": event.project_id, "run": event.run_id, "event": event.event_id }).to_string();
     let mut sent = 0;
@@ -522,7 +520,7 @@ fn notify_claiming(roots: &StorageRoots, event: &PushEvent, once: Option<&str>) 
             Err(error) => eprintln!("orq-remote: push to device {} failed: {error}", device.id),
         }
     }
-    sent
+    Ok(sent)
 }
 
 /// At most this many pushes are claimed and sent at once for one server's database, each by a thread of its
@@ -585,7 +583,7 @@ fn send_waiting(roots: &StorageRoots, database: &std::path::Path) {
         };
         // A send that panics must not take its place among the senders with it.
         let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            notify_claiming(roots, &event, push.once.as_deref())
+            notify_claiming(roots, &event, push.once.as_deref()).unwrap_or(0)
         }))
         .unwrap_or(0);
         let _ = tell.send(sent);

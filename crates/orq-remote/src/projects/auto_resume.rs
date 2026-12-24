@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use super::plan::is_plan;
 use super::{discover, LaunchError, Project, ResumeRequest, RunLauncher, StoreProjects};
 use crate::review_stale_change::has_commit;
-use crate::web_push::{notify_later, Push, Sending};
+use crate::web_push::{notify_once, PushEvent};
 
 /// The server's looks at the held stops, stopped and joined when dropped.
 pub struct ResumeRounds {
@@ -39,7 +39,7 @@ pub fn start_resume_rounds(
 ) -> ResumeRounds {
     let (stop, stopped) = channel::<()>();
     let thread = std::thread::spawn(move || loop {
-        drop(projects.auto_resume_round(SystemTime::now(), restart_pending()));
+        projects.auto_resume_round(SystemTime::now(), restart_pending());
         if stopped.recv_timeout(every) != Err(RecvTimeoutError::Timeout) {
             break;
         }
@@ -72,16 +72,16 @@ struct Look<'a> {
 
 impl StoreProjects {
     /// One look at every held stop at `now`. With `restart_pending` no run is resumed until the server is back.
-    /// A stop that cannot be dealt with is logged, and looked at again next time. The handles give how many
-    /// devices each owner's notice reached.
-    pub fn auto_resume_round(&self, now: SystemTime, restart_pending: bool) -> Vec<Sending> {
+    /// A stop that cannot be dealt with is logged, and looked at again next time. Gives how many devices the
+    /// owners' notices reached.
+    pub fn auto_resume_round(&self, now: SystemTime, restart_pending: bool) -> usize {
         let store = RunStore::new(&self.roots.state);
         let held = match held_stops(&store) {
-            Ok(held) if held.is_empty() => return Vec::new(),
+            Ok(held) if held.is_empty() => return 0,
             Ok(held) => held,
             Err(error) => {
                 eprintln!("orq: the stopped runs cannot be read: {error}");
-                return Vec::new();
+                return 0;
             }
         };
         let seen = |project: Project| {
@@ -95,11 +95,11 @@ impl StoreProjects {
             now,
             restart_pending,
         };
-        let mut sends = Vec::new();
+        let mut reached = 0;
         let mut errors = HashMap::new();
         for stop in held {
             match self.look_at_stop(&look, &stop) {
-                Ok(sending) => sends.extend(sending),
+                Ok(devices) => reached += devices,
                 Err(why) => drop(errors.insert(stop.run_id, why)),
             }
         }
@@ -114,11 +114,11 @@ impl StoreProjects {
             }
         }
         *logged = errors;
-        sends
+        reached
     }
 
-    /// Does what is to be done about `stop`; the notice, when its owner was told.
-    fn look_at_stop(&self, look: &Look, stop: &HeldStop) -> Result<Option<Sending>, String> {
+    /// Does what is to be done about `stop`; how many devices its owner's notice reached, if it was sent.
+    fn look_at_stop(&self, look: &Look, stop: &HeldStop) -> Result<usize, String> {
         let failed = |error: StoreError| error.to_string();
         let run = &stop.run_id;
         let project = match look.store.load(run) {
@@ -160,11 +160,11 @@ impl StoreProjects {
                 }
             }
             StopStep::Tell { event_id, reason } => {
-                return self.tell_of_stop(look.store, stop, project, event_id, &reason)
+                return self.tell_of_stop(look.store, stop, project, &event_id, &reason)
             }
             _ => {}
         }
-        Ok(None)
+        Ok(0)
     }
 
     /// Resumes `run` from its stop at `ending` with its advice's `answer`, once there is a slot for it and
@@ -217,31 +217,28 @@ impl StoreProjects {
         Ok(next)
     }
 
-    /// Tells the owner that `stop` is theirs, with the `reason` the event `event_id` gives, and lets go of it.
+    /// Tells the owner that `stop` is theirs, with the `reason` the event `event_id` gives, and only then lets go
+    /// of it: a notice that was not sent is tried again, also by the next server. How many devices it reached.
     fn tell_of_stop(
         &self,
         store: &RunStore,
         stop: &HeldStop,
         project: Option<&Project>,
-        event_id: String,
+        event_id: &str,
         reason: &str,
-    ) -> Result<Option<Sending>, String> {
-        let sending = match project {
+    ) -> Result<usize, String> {
+        let reached = match project {
             Some(project) => {
-                let push = Push {
+                let push = PushEvent {
                     kind: "failed",
-                    project_id: project.id.clone(),
-                    run_id: Some(stop.run_id.clone()),
-                    event_id: Some(event_id.clone()),
-                    once: Some(event_id),
+                    project_id: &project.id,
+                    run_id: Some(&stop.run_id),
+                    event_id: Some(event_id),
                 };
-                // A push dropped because too many wait is tried again at the next look.
-                match notify_later(&self.roots, push) {
-                    Some(sending) => Some(sending),
-                    None => return Ok(None),
-                }
+                notify_once(&self.roots, &push, event_id)
+                    .map_err(|error| format!("its owner cannot be told: {error}"))?
             }
-            None => None,
+            None => 0,
         };
         let left_at = || {
             stop.repo
@@ -258,7 +255,7 @@ impl StoreProjects {
             (None, _) => {}
         }
         release_stop(store, stop).map_err(|error| error.to_string())?;
-        Ok(sending)
+        Ok(reached)
     }
 
     /// Whether `project` has its stopped runs resumed by themselves.
