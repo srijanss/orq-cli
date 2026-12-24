@@ -1066,7 +1066,7 @@ fn end_started(leader: u32, mark: &str) {
             .collect();
         let before = found.len();
         for pid in new {
-            if let Some(process) = hold(pid, leader, &found, mark) {
+            if let Some(process) = hold(pid, leader, &found, &held, mark) {
                 signal(&process, libc::SIGSTOP);
                 found.push(pid);
                 held.push(process);
@@ -1088,7 +1088,13 @@ type Held = std::os::fd::OwnedFd;
 /// Takes a handle on `pid` if it is still the session's: the process that was listed may be gone and
 /// its pid reused, so membership is checked again once the handle is open.
 #[cfg(target_os = "linux")]
-fn hold(pid: libc::pid_t, leader: libc::pid_t, found: &[libc::pid_t], mark: &str) -> Option<Held> {
+fn hold(
+    pid: libc::pid_t,
+    leader: libc::pid_t,
+    found: &[libc::pid_t],
+    held: &[Held],
+    mark: &str,
+) -> Option<Held> {
     use std::os::fd::{FromRawFd, RawFd};
     // SAFETY: plain system call.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
@@ -1097,17 +1103,24 @@ fn hold(pid: libc::pid_t, leader: libc::pid_t, found: &[libc::pid_t], mark: &str
     }
     // SAFETY: the call returned a new descriptor that nothing else owns.
     let process = unsafe { Held::from_raw_fd(fd as RawFd) };
+    // A held parent's pid may have been reused since. It was still the parent's when the candidate's
+    // parent was read if the parent has not been reaped even now, which signal 0 tells.
+    let held_parent = |parent: libc::pid_t| {
+        let mut parents = found.iter().zip(held);
+        parents.any(|(&id, handle)| id == parent && signal(handle, 0))
+    };
     let ours = carries_mark(pid, mark)
-        || parent_of(pid).is_some_and(|parent| parent == leader || found.contains(&parent));
+        || parent_of(pid).is_some_and(|parent| parent == leader || held_parent(parent));
     ours.then_some(process)
 }
 
+/// Whether the process was still there to take the signal.
 #[cfg(target_os = "linux")]
-fn signal(process: &Held, signal: libc::c_int) {
+fn signal(process: &Held, signal: libc::c_int) -> bool {
     use std::os::fd::AsRawFd;
     let no_info = std::ptr::null::<libc::siginfo_t>();
     // SAFETY: the descriptor is open, and a null siginfo asks for the one `kill` would send.
-    unsafe {
+    let sent = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
             process.as_raw_fd(),
@@ -1116,6 +1129,7 @@ fn signal(process: &Held, signal: libc::c_int) {
             0,
         )
     };
+    sent == 0
 }
 
 #[cfg(target_os = "linux")]
@@ -1140,14 +1154,14 @@ fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
 type Held = libc::pid_t;
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn hold(pid: libc::pid_t, _: libc::pid_t, _: &[libc::pid_t], _: &str) -> Option<Held> {
+fn hold(pid: libc::pid_t, _: libc::pid_t, _: &[libc::pid_t], _: &[Held], _: &str) -> Option<Held> {
     Some(pid)
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn signal(process: &Held, signal: libc::c_int) {
+fn signal(process: &Held, signal: libc::c_int) -> bool {
     // SAFETY: plain system call.
-    unsafe { libc::kill(*process, signal) };
+    unsafe { libc::kill(*process, signal) == 0 }
 }
 
 /// The children of `leader` and of those already `found`, and on Linux every process that carries
