@@ -1048,10 +1048,15 @@ const SESSION_MARK: &str = "ORQ_SESSION_MARK";
 /// Ends the processes a session started, those outside its own group too: a tool's command runs in
 /// a group of its own, and a daemon has no parent left to be found by. Each is stopped as it is
 /// found, so none starts another unseen, then all are killed. The leader must not have been reaped.
+///
+/// Not every process can be found. A detached one that started with a clean environment does not
+/// carry the session's mark, and on macOS (no mark is read there) no reparented one is found. Such a
+/// process keeps running, and can still write to the worktree after the session has ended.
 #[cfg(unix)]
 fn end_started(leader: u32, mark: &str) {
     let leader = leader as libc::pid_t;
     let mut found: Vec<libc::pid_t> = Vec::new();
+    let mut held: Vec<Held> = Vec::new();
     // SAFETY: the session leads a group of its own, so its pid names that group.
     unsafe { libc::killpg(leader, libc::SIGSTOP) };
     loop {
@@ -1059,19 +1064,90 @@ fn end_started(leader: u32, mark: &str) {
             .into_iter()
             .filter(|pid| !found.contains(pid))
             .collect();
-        if new.is_empty() {
+        let before = found.len();
+        for pid in new {
+            if let Some(process) = hold(pid, leader, &found, mark) {
+                signal(&process, libc::SIGSTOP);
+                found.push(pid);
+                held.push(process);
+            }
+        }
+        if found.len() == before {
             break;
         }
-        for &pid in &new {
-            // SAFETY: plain system call.
-            unsafe { libc::kill(pid, libc::SIGSTOP) };
-        }
-        found.extend(new);
     }
-    for pid in found {
-        // SAFETY: plain system call.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+    for process in &held {
+        signal(process, libc::SIGKILL);
     }
+}
+
+/// A discovered process, by a pidfd: it never comes to mean another process that gets the same pid.
+#[cfg(target_os = "linux")]
+type Held = std::os::fd::OwnedFd;
+
+/// Takes a handle on `pid` if it is still the session's: the process that was listed may be gone and
+/// its pid reused, so membership is checked again once the handle is open.
+#[cfg(target_os = "linux")]
+fn hold(pid: libc::pid_t, leader: libc::pid_t, found: &[libc::pid_t], mark: &str) -> Option<Held> {
+    use std::os::fd::{FromRawFd, RawFd};
+    // SAFETY: plain system call.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: the call returned a new descriptor that nothing else owns.
+    let process = unsafe { Held::from_raw_fd(fd as RawFd) };
+    let ours = carries_mark(pid, mark)
+        || parent_of(pid).is_some_and(|parent| parent == leader || found.contains(&parent));
+    ours.then_some(process)
+}
+
+#[cfg(target_os = "linux")]
+fn signal(process: &Held, signal: libc::c_int) {
+    use std::os::fd::AsRawFd;
+    let no_info = std::ptr::null::<libc::siginfo_t>();
+    // SAFETY: the descriptor is open, and a null siginfo asks for the one `kill` would send.
+    unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            process.as_raw_fd(),
+            signal,
+            no_info,
+            0,
+        )
+    };
+}
+
+#[cfg(target_os = "linux")]
+fn carries_mark(pid: libc::pid_t, mark: &str) -> bool {
+    let entry = format!("{SESSION_MARK}={mark}");
+    fs::read(format!("/proc/{pid}/environ"))
+        .is_ok_and(|all| all.split(|byte| *byte == 0).any(|v| v == entry.as_bytes()))
+}
+
+#[cfg(target_os = "linux")]
+fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    // The command name is in parentheses and may hold any byte; the state and parent follow it.
+    let end = stat.iter().rposition(|byte| *byte == b')')?;
+    let rest = std::str::from_utf8(&stat[end + 1..]).ok()?;
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Without pidfds a discovered process is known only by its pid. A narrow window remains: one that
+/// exits and is reaped before it is signalled may have its pid reused by an unrelated process.
+#[cfg(all(unix, not(target_os = "linux")))]
+type Held = libc::pid_t;
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn hold(pid: libc::pid_t, _: libc::pid_t, _: &[libc::pid_t], _: &str) -> Option<Held> {
+    Some(pid)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn signal(process: &Held, signal: libc::c_int) {
+    // SAFETY: plain system call.
+    unsafe { libc::kill(*process, signal) };
 }
 
 /// The children of `leader` and of those already `found`, and on Linux every process that carries
@@ -1091,12 +1167,7 @@ fn started_processes(leader: libc::pid_t, found: &[libc::pid_t], mark: &str) -> 
         Some((ids.next()?, ids.next()?))
     });
     #[cfg(target_os = "linux")]
-    let entry = format!("{SESSION_MARK}={mark}");
-    #[cfg(target_os = "linux")]
-    let marked = |pid: libc::pid_t| {
-        fs::read(format!("/proc/{pid}/environ"))
-            .is_ok_and(|all| all.split(|byte| *byte == 0).any(|v| v == entry.as_bytes()))
-    };
+    let marked = |pid: libc::pid_t| carries_mark(pid, mark);
     #[cfg(not(target_os = "linux"))]
     let marked = {
         let _ = mark;
