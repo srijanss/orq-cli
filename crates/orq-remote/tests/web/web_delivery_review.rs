@@ -83,14 +83,15 @@ fn each_finding_shows_what_is_wrong_and_points_at_the_review_request_line_or_ope
         ),
         1
     );
+    // What is wrong comes first, its place and the rest under it.
     let shown = [
-        "src/a.rs:3",
         "logs the token",
+        "src/a.rs:3",
         "scenario of logs the token",
         "check of logs the token",
+        "an unused trait",
         "src/b.rs:8",
         "@@ -8 +8 @@\n+trait Unused {}",
-        "an unused trait",
     ];
     assert_eq!(in_page_order(&out, &shown), shown);
     assert_eq!(
@@ -291,6 +292,67 @@ fn send_back_starts_with_the_fix_now_findings_chosen() {
         )],
         "{out}"
     );
+}
+
+#[test]
+fn what_can_wait_is_folded_with_its_count_until_it_is_ticked() {
+    let found = |action: &str, problem: &str, plain: Option<&str>, fold: Option<&str>| {
+        let mut found = acted("medium", action, problem, "a reason");
+        if let Some(plain) = plain {
+            found["plain"] = json!(plain);
+        }
+        if let Some(fold) = fold {
+            found["fold"] = json!(fold);
+        }
+        found
+    };
+    let review = json!({"status": "reviewed", "verdict": "hold", "send_back": {"left": 2},
+        "summary": "Adds the export.", "recommendation": "fix now", "recommendation_reason": "A 500.",
+        "areas": [area("Testing", "high", "findings")],
+        "findings": [
+            found("fix now", "handler unwraps", Some("Export fails."), None),
+            found("fix now", "a stale cache", None, Some("skipped")),
+            found("optional", "a tidier name", None, Some("optional")),
+            found("fix now", "rows are dropped", Some("Rows can be lost."), None),
+        ],
+        "preselected": [0], "where_to_look": []});
+    let selectors = [
+        "[data-delivery-action-group] [data-delivery-finding]",
+        "details[data-delivery-folded=\"skipped\"] [data-delivery-finding]",
+        "details[data-delivery-folded=\"optional\"] [data-delivery-finding]",
+        "[data-delivery-finding] > details[data-delivery-details]",
+        "details[data-delivery-folded][open]",
+        "details[data-delivery-folded=\"skipped\"][open]",
+    ];
+    let tick = vec![json!({"click": "[data-send-back-finding=\"1\"]"})];
+
+    let Some(out) = page(review, tick, &selectors) else {
+        return;
+    };
+
+    let before = |selector: &str| out["frames"][1]["settled"]["matches"][selector].clone();
+    assert_eq!(selectors.map(before), [2, 1, 1, 4, 0, 0].map(Value::from));
+    assert_eq!(
+        count(&out, "details[data-delivery-folded=\"skipped\"][open]"),
+        1,
+        "a ticked finding is not hidden"
+    );
+    assert_eq!(count(&out, "details[data-delivery-folded][open]"), 1);
+    // The plain sentence comes before the problem; a finding without one shows its problem once.
+    let shown = [
+        "Export fails.",
+        "handler unwraps",
+        "Rows can be lost.",
+        "rows are dropped",
+        "a stale cache",
+        "a tidier name",
+    ];
+    assert_eq!(in_page_order(&out, &shown), shown);
+    let texts = last(&out)["settled"]["texts"].as_array().unwrap();
+    let counted = texts
+        .iter()
+        .filter(|text| text.as_str().unwrap().contains("(1)"));
+    assert_eq!(counted.count(), 2, "{texts:?}");
 }
 
 /// The texts of the page of a review with a "fix now" finding for each of `judged` (what the second

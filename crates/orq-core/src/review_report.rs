@@ -367,6 +367,7 @@ fn non_empty(value: &Value) -> Option<String> {
 /// each finding's own severity, its action and why, the summary and the recommendation (see
 /// [`recommended_review`]); every finding then needs an action, and the verdict follows the recommendation.
 /// It also keeps where the problem comes from, when that is said: one that was already there is not "fix now".
+/// A finding's plain sentence and what it puts at risk are kept when the answer gives them.
 pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     let answer = answer_object(text).ok_or("the answer holds no JSON object")?;
     let listed = answer.get("ok").is_some() || answer.get("not_applicable").is_some();
@@ -459,6 +460,14 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
             };
             kept["action"] = json!(action);
             kept["why"] = json!(non_empty(&finding["why"]).unwrap_or_default());
+        }
+        if let Some(plain) = non_empty(&finding["plain"]) {
+            kept["plain"] = json!(plain);
+        }
+        // A risk the review does not know is still one: only "none" says there is none.
+        if let Some(risk) = non_empty(&finding["risk"]) {
+            let known = FINDING_RISKS.contains(&risk.as_str());
+            kept["risk"] = json!(if known { risk.as_str() } else { "other" });
         }
         findings.push(kept);
     }
@@ -615,6 +624,8 @@ pub const FINDING_ACTIONS: [&str; 4] = ["fix now", "new feature", "optional", "n
 const ALREADY_THERE: &str = "already there";
 /// Where a reviewer may say a finding's problem comes from.
 pub const FINDING_ORIGINS: [&str; 4] = ["this run", "made worse", ALREADY_THERE, "cannot tell"];
+/// What a finding may put at risk, so that it is never folded away.
+const FINDING_RISKS: [&str; 5] = ["data", "secret", "access", "money", "none"];
 /// The severities a reviewer may judge a finding.
 pub const FINDING_SEVERITIES: [&str; 4] = ["critical", "high", "medium", "low"];
 /// What a reviewer may recommend for the whole delivery.

@@ -88,28 +88,59 @@ function Place({ place }) {
   );
 }
 
-// A finding, with what the second look said of it; with `choose`, a checkbox that picks it (by `index`, its
+// A finding in one plain sentence (its problem, for a review from before them), with what the second look
+// said of it, and the rest folded under Details; with `choose`, a checkbox that picks it (by `index`, its
 // place in the review) for a send back.
 function Finding({ finding, title, index, choose }) {
   const looked = finding.second_look;
+  const plain = typeof finding.plain === "string";
+  const sentence = plain ? finding.plain : finding.problem;
   return (
     <li data-delivery-finding>
       <p className="delivery-area-head">
-        {choose !== null ? <input type="checkbox" data-send-back-finding={index} aria-label={"Send back: " + finding.problem} checked={choose.chosen.has(index)} onChange={() => choose.toggle(index)} /> : null}
+        {choose !== null ? <input type="checkbox" data-send-back-finding={index} aria-label={"Send back: " + sentence} checked={choose.chosen.has(index)} onChange={() => choose.toggle(index)} /> : null}
         <Severity severity={finding.severity} />
-        <strong>{title}</strong>
+        <strong>{sentence}</strong>
       </p>
-      <Place place={finding} />
-      <p>{finding.problem}</p>
-      {typeof finding.why === "string" ? <p className="muted" data-delivery-why>{finding.why}</p> : null}
       {looked ? <p data-second-look={looked.answer}>{"Second look: " + looked.answer + ". " + looked.reason}</p> : null}
-      <dl>
-        <dt>Failure scenario</dt>
-        <dd>{finding.failure_scenario}</dd>
-        <dt>What to check</dt>
-        <dd>{finding.check}</dd>
-      </dl>
+      <details data-delivery-details>
+        <summary>Details</summary>
+        <p className="muted">{title}</p>
+        <Place place={finding} />
+        {plain ? <p>{finding.problem}</p> : null}
+        {typeof finding.why === "string" ? <p className="muted" data-delivery-why>{finding.why}</p> : null}
+        <dl>
+          <dt>Failure scenario</dt>
+          <dd>{finding.failure_scenario}</dd>
+          <dt>What to check</dt>
+          <dd>{finding.check}</dd>
+        </dl>
+      </details>
     </li>
+  );
+}
+
+// The groups of findings that are folded away, each with its heading.
+const FOLDED = [["skipped", "Skipped by the second look"], ["optional", "Optional or no action"]];
+
+// A folded group of findings with how many it holds; it stays open while one of them is `ticked`.
+function Folded({ group, heading, count, ticked, children }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details data-delivery-folded={group} open={open || ticked} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary onClick={(event) => { if (ticked) event.preventDefault(); }}>{heading + " (" + count + ")"}</summary>
+      {children}
+    </details>
+  );
+}
+
+// `title` folded away, with what it holds.
+function Fold({ title, children, ...rest }) {
+  return (
+    <details {...rest}>
+      <summary>{title}</summary>
+      {children}
+    </details>
   );
 }
 
@@ -168,18 +199,27 @@ function SendBack({ runId, control, chosen, left, note, setNote }) {
   );
 }
 
-// The reviewer's summary, then what it recommends and why; with `worth`, how many of the findings to fix now
-// the second look says are worth fixing.
+// The reviewer's summary, then what it recommends, with why folded; with `worth`, how many findings are worth
+// fixing.
 export function DeliverySummary({ summary, recommendation, reason, worth }) {
   return (
     <div data-delivery-summary>
       {typeof summary === "string" ? <p>{summary}</p> : null}
       <p data-delivery-recommendation={recommendation}>
         <strong>{named(RECOMMENDATIONS, recommendation) + (typeof worth === "string" ? ": " + worth : "")}</strong>
-        {typeof reason === "string" ? <span className="muted">{reason}</span> : null}
       </p>
+      {typeof reason === "string" ? <Fold title="Why"><p className="muted">{reason}</p></Fold> : null}
     </div>
   );
+}
+
+// How many findings of `review` are worth fixing: what the second look says, or else how many the reviewer
+// says to fix now.
+function worthFixing(review) {
+  const said = review.second_look?.worth_fixing;
+  if (typeof said === "string") return said;
+  const count = Array.isArray(review.findings) ? review.findings.filter((finding) => finding.action === "fix now").length : 0;
+  return count === 0 ? "none to fix now" : count + " to fix now";
 }
 
 export function DeliveryReview({ review, runId, control, note, setNote }) {
@@ -222,24 +262,27 @@ function Reviewed({ review, runId, control, note, setNote }) {
   const recommended = typeof review.recommendation === "string";
   const shownFinding = ({ finding, index }) => <Finding key={index} finding={finding} index={index} choose={choose} title={titles.get(finding.area) ?? finding.area} />;
   const known = (action) => ACTIONS.some(([name]) => name === action);
-  const groups = ACTIONS.map(([action, heading]) => [action, heading, found.filter(({ finding }) => (known(finding.action) ? finding.action : "no action") === action)]).filter(([, , items]) => items.length > 0);
+  // The server says which findings are folded away; the rest show open.
+  const open = found.filter(({ finding }) => !FOLDED.some(([group]) => group === finding.fold));
+  const groups = ACTIONS.map(([action, heading]) => [action, heading, open.filter(({ finding }) => (known(finding.action) ? finding.action : "no action") === action)]).filter(([, , items]) => items.length > 0);
+  const folded = FOLDED.map(([group, heading]) => [group, heading, found.filter(({ finding }) => finding.fold === group)]).filter(([, , items]) => items.length > 0);
+  // Of a described review's areas, those without a finding are folded.
+  const flagged = ordered.filter((area) => area.verdict === "findings");
+  const passed = ordered.filter((area) => area.verdict !== "findings");
+  const areaList = (list) => <ul className="delivery-areas">{list.map((area) => <Area key={area.area} area={area} />)}</ul>;
   return (
     <section className="delivery-review" data-delivery-review aria-label="Delivery review">
       <h3>Delivery review</h3>
       {recommended ? (
-        <DeliverySummary summary={review.summary} recommendation={review.recommendation} reason={review.recommendation_reason} worth={looked?.worth_fixing} />
+        <DeliverySummary summary={review.summary} recommendation={review.recommendation} reason={review.recommendation_reason} worth={worthFixing(review)} />
       ) : (
         <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
       )}
       {looked?.status === "missing" ? <p className="muted" data-second-look-missing>{"The second look is missing: " + looked.reason}</p> : null}
       {typeof review.not_posted === "string" ? <p className="muted" data-delivery-not-posted>{"Not posted to the MR: " + review.not_posted}</p> : null}
-      {described ? <ul className="delivery-areas">{ordered.map((area) => <Area key={area.area} area={area} />)}</ul> : null}
-      {described && rest.length > 0 ? (
-        <details data-delivery-not-applicable>
-          <summary>{"Not applicable (" + rest.length + ")"}</summary>
-          <ul className="delivery-areas">{rest.map((area) => <Area key={area.area} area={area} />)}</ul>
-        </details>
-      ) : null}
+      {described && flagged.length > 0 ? areaList(flagged) : null}
+      {described && passed.length > 0 ? <Fold title={"Areas without findings (" + passed.length + ")"}>{areaList(passed)}</Fold> : null}
+      {described && rest.length > 0 ? <Fold title={"Not applicable (" + rest.length + ")"} data-delivery-not-applicable>{areaList(rest)}</Fold> : null}
       {found.length > 0 ? (
         <>
           <h4>Findings</h4>
@@ -248,20 +291,24 @@ function Reviewed({ review, runId, control, note, setNote }) {
               <h5>{heading}</h5>
               <ul className="delivery-findings">{items.map(shownFinding)}</ul>
             </div>
-          )) : <ul className="delivery-findings">{found.map(shownFinding)}</ul>}
+          )) : <ul className="delivery-findings">{open.map(shownFinding)}</ul>}
+          {folded.map(([group, heading, items]) => (
+            <Folded key={group} group={group} heading={heading} count={items.length} ticked={sending && items.some(({ index }) => chosen.has(index))}>
+              <ul className="delivery-findings">{items.map(shownFinding)}</ul>
+            </Folded>
+          ))}
           {sending ? <SendBack runId={runId} control={control} chosen={chosen} left={left} note={note} setNote={setNote} /> : null}
           {left === 0 ? <p className="muted" data-send-back-spent>Sent back twice already: it cannot be sent back again.</p> : null}
         </>
       ) : null}
-      {described ? null : (
-        <>
+      {!described && areas.some((area) => area.verdict !== "findings") ? (
+        <Fold title="Areas without findings">
           <CleanAreas verdict="ok" areas={areas} />
           <CleanAreas verdict="not applicable" areas={areas} />
-        </>
-      )}
+        </Fold>
+      ) : null}
       {look.length > 0 ? (
-        <>
-          <h4>Where to look</h4>
+        <Fold title={"Where to look (" + look.length + ")"}>
           <ul className="delivery-findings">
             {look.map((place, index) => (
               <li key={index} data-delivery-look>
@@ -270,11 +317,10 @@ function Reviewed({ review, runId, control, note, setNote }) {
               </li>
             ))}
           </ul>
-        </>
+        </Fold>
       ) : null}
       {fixes.length > 0 ? (
-        <>
-          <h4>Commits made after the in-run review</h4>
+        <Fold title={"Commits made after the in-run review (" + fixes.length + ")"}>
           <ul className="delivery-findings">
             {fixes.map((fix) => (
               <li key={fix.sha} data-delivery-fix-commit>
@@ -286,10 +332,14 @@ function Reviewed({ review, runId, control, note, setNote }) {
               </li>
             ))}
           </ul>
-        </>
+        </Fold>
       ) : null}
-      <Usage usage={review.usage} label="Tokens" />
-      <Usage usage={looked?.usage} label="Second look tokens" />
+      {review.usage || looked?.usage ? (
+        <Fold title="Token numbers">
+          <Usage usage={review.usage} label="Tokens" />
+          <Usage usage={looked?.usage} label="Second look tokens" />
+        </Fold>
+      ) : null}
     </section>
   );
 }

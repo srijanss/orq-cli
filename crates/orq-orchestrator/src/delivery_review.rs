@@ -520,7 +520,8 @@ impl DeliveryReview {
     }
 
     /// The review's findings as the reviewer wrote them, each the second look judged with its
-    /// `answer` and `reason` beside, as `second_look`.
+    /// `answer` and `reason` beside, as `second_look`, and each that may be folded away with the
+    /// group it goes in, as `fold`.
     pub fn judged_findings(&self) -> Value {
         let mut findings = self.stored["review"]["findings"].clone();
         let answers = self.stored["second_look"]["answers"].as_array();
@@ -531,8 +532,31 @@ impl DeliveryReview {
                     json!({"answer": judged["answer"], "reason": judged["reason"]});
             }
         }
+        for finding in findings.as_array_mut().into_iter().flatten() {
+            if let Some(group) = fold(finding) {
+                finding["fold"] = json!(group);
+            }
+        }
         findings
     }
+}
+
+/// The folded group a finding goes in, "skipped" or "optional", or none for one shown open: one the
+/// second look does not skip and is worth an action, or one that matters whatever either says.
+fn fold(finding: &Value) -> Option<&'static str> {
+    // A review stored before findings named their risk says it only by area and severity.
+    let at_risk = match finding["risk"].as_str() {
+        Some(risk) => risk != "none",
+        None => finding["severity"] == "high",
+    };
+    if at_risk || finding["area"] == "security" || finding["severity"] == "critical" {
+        return None;
+    }
+    if finding["second_look"]["answer"] == SKIP {
+        return Some("skipped");
+    }
+    let action = finding["action"].as_str();
+    matches!(action, Some("optional" | "no action")).then_some("optional")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1121,7 +1145,8 @@ fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &
          findings usually weigh, not the severity of each finding.\n{areas}\
          \n# Answer\n\n\
          Answer with one JSON object and nothing else:\n\
-         {{\"summary\": \"<2-3 plain sentences: what the change does and whether it is safe to keep>\", \
+         {{\"summary\": \"<one or two plain sentences: whether it is safe to keep, and the main \
+         reason>\", \
          \"recommendation\": \"keep\" | \"keep, fix later\" | \"fix now\", \
          \"recommendation_reason\": \"<one sentence>\", \
          \"ok\": [\"<id>\"], \"not_applicable\": [\"<id>\"], \
@@ -1129,7 +1154,9 @@ fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &
          \"origin\": \"this run\" | \"made worse\" | \"already there\" | \"cannot tell\", \
          \"action\": \"fix now\" | \"new feature\" | \"optional\" | \"no action\", \
          \"why\": \"<one sentence on why that action>\", \"file\": \"<path>\", \
-         \"line\": <number>, \"problem\": \"<what is wrong>\", \"failure_scenario\": \"<a concrete \
+         \"line\": <number>, \"plain\": \"<one short sentence on what goes wrong for people>\", \
+         \"risk\": \"data\" | \"secret\" | \"access\" | \"money\" | \"none\", \
+         \"problem\": \"<what is wrong>\", \"failure_scenario\": \"<a concrete \
          failure>\", \"check\": \"<what to check>\"}}], \
          \"where_to_look\": [{{\"file\": \"<path>\", \"line\": <number>, \"why\": \"<why>\"}}]}}\n\
          - Account for each of these areas exactly once: {ids}. An area with a finding is in neither \
@@ -1137,6 +1164,16 @@ fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &
          \"not_applicable\" those the change does not touch: ids only, no text. Give both lists, an \
          empty one as [].\n\
          - Give only findings with a file, a line and a reason.\n\
+         - The owner reads \"summary\" and each \"plain\" without having read the code: use short, \
+         everyday sentences.\n\
+         - A finding's \"plain\" says what goes wrong for the people using what the run changed. It \
+         names no function, field, file or commit, unless the owner has to type or open it. When the \
+         claim is not certain, the sentence says so.\n\
+         - A finding's \"risk\" is \"data\" for lost or corrupted data, \"secret\" for a leaked \
+         secret, \"access\" for access by the wrong person, \"money\" for money moved wrongly, else \
+         \"none\".\n\
+         - A finding's \"problem\", \"why\", \"failure_scenario\" and \"check\" say each thing once \
+         between them, and keep what a coding session needs to fix it.\n\
          - A finding's \"severity\" is your own judgement of that finding, with its area's severity as \
          a guide: a small point in a critical area is not critical.\n\
          - A finding's \"origin\" says where the problem comes from, after you checked the code from before the \
@@ -1280,7 +1317,7 @@ fn second_look_prompt(diff: &FinalDiff, diff_file: &Path, sections: &str) -> Str
          Answer with one JSON object and nothing else:\n\
          {{\"answers\": [{{\"finding\": <its number in \"finding\">, \
          \"answer\": \"{WORTH_FIXING}\" | \"{SKIP}\", \
-         \"reason\": \"<one or two plain sentences that name what you saw in the code>\"}}]}}\n\
+         \"reason\": \"<one short, plain sentence on what you saw in the code>\"}}]}}\n\
          Give one answer for each finding.\n\
          {sections}\
          \n# Diff\n\n{shown}",

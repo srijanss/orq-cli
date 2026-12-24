@@ -419,6 +419,35 @@ fn an_answer_with_actions_and_no_recommendation_gets_the_recommendation_of_its_s
     assert!(review.get("reviewer_recommendation").is_none());
 }
 
+#[test]
+fn a_finding_keeps_its_plain_sentence_and_what_it_puts_at_risk() {
+    // What the answer says of the risk, and what is kept of it.
+    let cases = [
+        (Some("data"), Some("data")),
+        (Some("secret"), Some("secret")),
+        (Some("access"), Some("access")),
+        (Some("money"), Some("money")),
+        (Some("none"), Some("none")),
+        // Not a known risk and not "none": still a risk.
+        (Some("privacy"), Some("other")),
+        (None, None),
+    ];
+    for (said, kept) in cases {
+        let mut finding = acted("testing", "medium", "optional");
+        finding["plain"] = json!("Refunds are counted twice.");
+        if let Some(said) = said {
+            finding["risk"] = json!(said);
+        }
+
+        let text = recommended("keep", &["testing"], json!([finding]));
+        let review = parse_delivery_review(&text).unwrap();
+
+        let finding = &review["findings"][0];
+        assert_eq!(finding["plain"], "Refunds are counted twice.");
+        assert_eq!(finding["risk"].as_str(), kept, "{said:?}");
+    }
+}
+
 /// An answer with one finding, in testing, and the areas without one named in the two lists.
 fn findings_only() -> Value {
     let clean: Vec<&str> = DELIVERY_REVIEW_AREAS

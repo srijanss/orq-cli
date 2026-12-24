@@ -193,6 +193,54 @@ fn a_finding_whose_line_is_not_in_the_diff_goes_into_the_summary() {
 }
 
 #[test]
+fn a_comment_folds_the_detail_and_keeps_text_from_a_finding_escaped() {
+    let hostile = |file: &str, line: u64, plain: &str, action: &str| {
+        let mut finding = finding(file, line, "the total </details><img src=x> is wrong");
+        finding["plain"] = json!(plain);
+        finding["action"] = json!(action);
+        finding["severity"] = json!("medium");
+        finding["risk"] = json!("none");
+        finding["why"] = json!("people meet it");
+        finding
+    };
+    let w = world(
+        "gitlab-folded",
+        "gitlab",
+        &[
+            hostile("src/lib.rs", 3, "Totals are </details> wrong.", "fix now"),
+            hostile("src/lib.rs", 6, "A label reads oddly.", "optional"),
+        ],
+    );
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    let notes: Vec<&str> = notes.iter().map(|n| n["note"].as_str().unwrap()).collect();
+    let [comment, _, summary] = notes[..] else {
+        panic!("two line comments and the summary: {notes:?}");
+    };
+    let at = |text: &str| comment.find(text).unwrap_or_else(|| panic!("{comment}"));
+    assert!(at("Totals are") < at("<details>"), "{comment}");
+    assert!(at("<details>") < at("people meet it"), "{comment}");
+    for note in &notes {
+        assert!(!note.contains("<img"), "{note}");
+        assert_eq!(
+            note.matches("<details>").count(),
+            note.matches("</details>").count(),
+            "{note}"
+        );
+    }
+    // What can wait is in a folded group with its count; what is to fix is not.
+    let fix = summary.find("Totals are").unwrap();
+    let group = summary.find("(1)").unwrap();
+    let optional = summary.find("A label reads oddly.").unwrap();
+    assert!(fix < group && group < optional, "{summary}");
+    assert!(!summary[..fix].contains("(1)"), "{summary}");
+}
+
+#[test]
 fn a_findings_only_review_is_posted_with_its_findings_then_one_line_per_list_of_areas() {
     let w = world(
         "gitlab-findings-only",

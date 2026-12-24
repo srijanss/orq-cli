@@ -663,30 +663,87 @@ fn inert(body: &str) -> String {
         .collect()
 }
 
+/// The reviewer's words with no HTML of their own and no open code fence, so that they neither
+/// end a folded part nor hide what follows it. A `<` inside a code span is left as it is.
+fn safe(value: &Value) -> String {
+    let words = text(value)
+        .replace("```", "\\`\\`\\`")
+        .replace("~~~", "\\~\\~\\~");
+    words
+        .split('\n')
+        .map(|line| {
+            let parts: Vec<&str> = line.split('`').collect();
+            // Where the code spans are is only clear with single, paired backticks.
+            if parts.len().is_multiple_of(2) ||line.contains("\\`") || line.contains("``") {
+                return line.replace('<', "&lt;");
+            }
+            let escaped: Vec<String> = parts
+                .iter()
+                .enumerate()
+                .map(|(n, part)| match n % 2 {
+                    0 => part.replace('<', "&lt;"),
+                    _ => part.to_string(),
+                })
+                .collect();
+            escaped.join("`")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `content` folded away under `title`.
+fn folded(title: &str, content: &str) -> String {
+    format!(
+        "\n<details><summary>{title}</summary>\n\n{}\n\n</details>\n",
+        content.trim()
+    )
+}
+
+/// The place of `value`'s file and line, in code.
+fn code_place(value: &Value) -> String {
+    let file = text(&value["file"]).replace(['`', '\n'], "'");
+    format!("`{file}:{}`", value["line"])
+}
+
+/// What goes wrong, in the reviewer's plain sentence; its problem, for a review from before them.
+fn sentence(finding: &Value) -> String {
+    match finding["plain"].as_str() {
+        Some(_) => safe(&finding["plain"]),
+        None => safe(&finding["problem"]),
+    }
+}
+
 /// What the second look says of `finding` and why, when it judged it.
 fn second_look(finding: &Value) -> Option<String> {
     let judged = &finding["second_look"];
     let answer = judged["answer"].as_str()?;
     Some(format!(
         "Second look: {answer}. {}",
-        text(&judged["reason"])
+        safe(&judged["reason"])
     ))
 }
 
-/// What `finding` says, wherever it is posted: with what to do about it and why, when the reviewer
-/// said so, and what the second look says of it.
+/// What `finding` says where it is posted in full: what goes wrong and what the second look says of
+/// it, then folded, the problem, what to do about it and why, the failure and what to check.
 fn detail(finding: &Value) -> String {
-    let action = match finding["action"].as_str() {
-        Some(action) => format!("Action: {action}. {}\n\n", text(&finding["why"])),
-        None => String::new(),
-    };
-    let judged = second_look(finding).map_or_else(String::new, |said| format!("{said}\n\n"));
+    let judged = second_look(finding).map_or_else(String::new, |said| format!("\n\n{said}"));
+    let mut details = String::new();
+    if finding["plain"].is_string() {
+        details.push_str(&format!("{}\n\n", safe(&finding["problem"])));
+    }
+    if let Some(action) = finding["action"].as_str() {
+        details.push_str(&format!("Action: {action}. {}\n\n", safe(&finding["why"])));
+    }
+    details.push_str(&format!(
+        "Failure: {}\n\nCheck: {}",
+        safe(&finding["failure_scenario"]),
+        safe(&finding["check"]),
+    ));
     format!(
-        "**{}** {}\n\n{action}{judged}Failure: {}\n\nCheck: {}",
+        "**{}** {}{judged}\n{}",
         text(&finding["severity"]),
-        text(&finding["problem"]),
-        text(&finding["failure_scenario"]),
-        text(&finding["check"]),
+        sentence(finding),
+        folded("Details", &details),
     )
 }
 
@@ -699,93 +756,120 @@ const ACTIONS: [(&str, &str); 4] = [
     ("no action", "No action"),
 ];
 
-/// Every finding of a recommended `review` under its action: in full when it is `outside` the diff,
-/// else in one line, its line comment saying the rest.
+/// The groups of findings that are folded away, each with its title.
+const FOLDED: [(&str, &str); 2] = [
+    ("skipped", "Skipped by the second look"),
+    ("optional", "Optional or no action"),
+];
+
+/// A finding's entry in the summary: in full when it is `outside` the diff, else in one line, its
+/// line comment saying the rest.
+fn entry(finding: &Value, outside: &[&Value]) -> String {
+    let at = code_place(finding);
+    if outside.iter().any(|o| std::ptr::eq(*o, finding)) {
+        return format!("\n{at}\n\n{}", detail(finding));
+    }
+    let judged = second_look(finding).map(|said| format!(" {said}"));
+    format!(
+        "\n- {at} **{}** {}{}\n",
+        text(&finding["severity"]),
+        sentence(finding),
+        judged.unwrap_or_default()
+    )
+}
+
+/// Every finding of a recommended `review`: under its action those that are shown open, then the
+/// folded groups with how many each holds.
 fn findings_by_action(review: &Value, outside: &[&Value]) -> String {
+    let findings = list(&review["findings"]);
     let mut body = String::new();
     for (action, heading) in ACTIONS {
-        let findings = list(&review["findings"])
+        let listed: String = findings
             .iter()
-            .filter(|finding| finding["action"] == action);
-        let mut listed = String::new();
-        for finding in findings {
-            let at = format!("`{}:{}`", text(&finding["file"]), finding["line"]);
-            if outside.iter().any(|o| std::ptr::eq(*o, finding)) {
-                listed.push_str(&format!("\n{at}\n\n{}\n", detail(finding)));
-            } else {
-                let judged = second_look(finding).map(|said| format!(" {said}"));
-                listed.push_str(&format!(
-                    "\n- {at} **{}** {} {}{}\n",
-                    text(&finding["severity"]),
-                    text(&finding["problem"]),
-                    text(&finding["why"]),
-                    judged.unwrap_or_default()
-                ));
-            }
-        }
+            .filter(|finding| finding["action"] == action && finding["fold"].is_null())
+            .map(|finding| entry(finding, outside))
+            .collect();
         if !listed.is_empty() {
             body.push_str(&format!("\n### {heading}\n{listed}"));
+        }
+    }
+    for (group, title) in FOLDED {
+        let held: Vec<String> = findings
+            .iter()
+            .filter(|finding| finding["fold"] == group)
+            .map(|finding| entry(finding, outside))
+            .collect();
+        if !held.is_empty() {
+            let title = format!("{title} ({})", held.len());
+            body.push_str(&folded(&title, &held.concat()));
         }
     }
     body
 }
 
+/// How many findings of `review` are worth fixing: what the second look says, or else how many the
+/// reviewer says to fix now.
+fn worth_fixing(review: &Value) -> String {
+    if let Some(said) = review["worth_fixing"].as_str() {
+        return said.to_string();
+    }
+    let findings = list(&review["findings"]).iter();
+    match findings.filter(|f| f["action"] == "fix now").count() {
+        0 => "none to fix now".to_string(),
+        count => format!("{count} to fix now"),
+    }
+}
+
 /// The summary: the reviewer's summary and recommendation (or, for a review from before them, the
-/// overall verdict), with how many findings the second look says are worth fixing or that it is
-/// missing, the findings (all of them under their action, or those `outside` the diff), the
-/// areas without one and where to look. A review that says what it checked in each area has them in
-/// a table, before the rest.
+/// overall verdict), with how many findings are worth fixing and that the second look is missing,
+/// the findings (all of them, or those `outside` the diff), and, folded, the reason for the
+/// recommendation, the areas without a finding and where to look. A review that says what it
+/// checked in each area has them in a table, before the rest.
 fn summary(review: &Value, outside: &[&Value]) -> String {
     let recommendation = review["recommendation"].as_str();
     let mut opening = match recommendation {
-        Some(recommendation) => {
-            let worth = review["worth_fixing"].as_str();
-            format!(
-                "{}\n\n**Recommendation:** {recommendation}{}. {}",
-                text(&review["summary"]),
-                worth.map_or_else(String::new, |said| format!(": {said}")),
-                text(&review["recommendation_reason"])
-            )
-        }
+        Some(recommendation) => format!(
+            "{}\n\n**Recommendation:** {recommendation}: {}",
+            safe(&review["summary"]),
+            worth_fixing(review),
+        ),
         None => format!("**Verdict:** {}", text(&review["verdict"])),
     };
     if let Some(reason) = review["second_look_missing"].as_str() {
         opening.push_str(&format!("\n\nThe second look is missing: {reason}."));
     }
-    let mut look = "\n### Where to look\n\n".to_string();
-    for place in list(&review["where_to_look"]) {
-        look.push_str(&format!(
-            "- `{}:{}` {}\n",
-            text(&place["file"]),
-            place["line"],
-            text(&place["why"])
-        ));
+    if recommendation.is_some() {
+        opening.push('\n');
+        opening.push_str(&folded("Why", &safe(&review["recommendation_reason"])));
     }
+    let places: String = list(&review["where_to_look"])
+        .iter()
+        .map(|at| format!("- {} {}\n", code_place(at), safe(&at["why"])))
+        .collect();
+    let look = folded("Where to look", &places);
     let mut findings = String::new();
     if recommendation.is_some() {
         findings.push_str(&findings_by_action(review, outside));
     } else if !outside.is_empty() {
         findings.push_str("\n### Findings outside the diff\n");
         for finding in outside {
-            findings.push_str(&format!(
-                "\n`{}:{}`\n\n{}\n",
-                text(&finding["file"]),
-                finding["line"],
-                detail(finding)
-            ));
+            findings.push_str(&format!("\n{}\n\n{}", code_place(finding), detail(finding)));
         }
     }
     let rest = match orq_core::review_report::clean_area_lines(review) {
         Some(clean) => {
-            let clean: String = clean.iter().map(|line| format!("\n{line}\n")).collect();
-            let heading = if clean.is_empty() {
-                ""
+            let clean: String = clean
+                .into_iter()
+                .map(|line| format!("\n{}\n", safe(&Value::from(line))))
+                .collect();
+            let areas = if clean.is_empty() {
+                clean
             } else {
-                "\n### Areas\n"
+                folded("Areas", &clean)
             };
-            format!("{findings}{heading}{clean}{look}")
+            format!("{findings}{areas}{look}")
         }
-        None => format!("\n{}{look}{findings}", area_table(review)),
+        None => format!("{}{look}{findings}", folded("Areas", &area_table(review))),
     };
     inert(&format!(
         "{SUMMARY_MARKER}\n## Delivery review\n\n{opening}\n{rest}"
@@ -795,7 +879,7 @@ fn summary(review: &Value, outside: &[&Value]) -> String {
 /// The areas of a review that says what it checked in each.
 fn area_table(review: &Value) -> String {
     let mut table = "| Area | Verdict | Checked |\n|---|---|---|\n".to_string();
-    let cell = |value: &Value| text(value).replace('|', "\\|").replace('\n', " ");
+    let cell = |value: &Value| safe(value).replace('|', "\\|").replace('\n', " ");
     for area in list(&review["areas"]) {
         table.push_str(&format!(
             "| {} | {} | {} |\n",

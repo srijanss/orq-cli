@@ -1091,8 +1091,9 @@ fn the_note_posted_to_the_request_starts_with_the_summary_and_lists_findings_und
         .find(|c| c.args[4] == "POST" && c.args[5] == reviews)
         .expect("the review is posted");
     let input = posted.args.iter().position(|a| a == "--input").unwrap();
-    let body: Value = serde_json::from_slice(&fs::read(&posted.args[input + 1]).unwrap()).unwrap();
-    let body = body["body"].as_str().unwrap();
+    let request: Value =
+        serde_json::from_slice(&fs::read(&posted.args[input + 1]).unwrap()).unwrap();
+    let body = request["body"].as_str().unwrap();
     let at = |text: &str| {
         body.find(text)
             .unwrap_or_else(|| panic!("{text:?} is not in {body}"))
@@ -1114,7 +1115,9 @@ fn the_note_posted_to_the_request_starts_with_the_summary_and_lists_findings_und
         fix_now < new_feature,
         "findings are listed by action, fix now first: {body}"
     );
-    assert!(body.contains("a real 500"), "each finding says why: {body}");
+    // The why is with the finding's details: in its line comment, or folded in the summary.
+    let all = request.to_string();
+    assert!(all.contains("a real 500"), "each finding says why: {all}");
 }
 
 #[test]
@@ -2051,4 +2054,78 @@ fn a_findings_only_answer_is_stored_with_every_area_and_the_tokens_of_both_asks(
         stored["usage"],
         json!({"input": 123, "cached_input": 1230, "output": 16, "cost_usd": 1.0})
     );
+}
+
+/// A reviewer whose second agent is asked about the findings numbered `asked`, and says to skip those
+/// numbered `skipped`.
+struct Skipping {
+    review: FakeReviewer,
+    asked: Vec<u64>,
+    skipped: Vec<u64>,
+}
+
+impl DeliveryReviewer for Skipping {
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+        self.review.review(prompt)
+    }
+
+    fn second_look(&mut self, _prompt: &str) -> Result<ReviewerAnswer, String> {
+        let answers: Vec<Value> = self
+            .asked
+            .iter()
+            .map(|finding| {
+                let skip = self.skipped.contains(finding);
+                let answer = if skip { "skip" } else { "worth fixing" };
+                json!({"finding": finding, "answer": answer, "reason": "seen in the code"})
+            })
+            .collect();
+        Ok(ReviewerAnswer {
+            text: json!({"answers": answers}).to_string(),
+            usage: None,
+        })
+    }
+}
+
+#[test]
+fn test_acceptance_what_can_wait_is_folded_and_what_matters_never_is() {
+    let w = world("folded");
+    let told = |action: &str, plain: &str, risk: &str| {
+        let mut finding = acted_finding("functional_correctness", "medium", action, "a reason");
+        finding["plain"] = json!(plain);
+        finding["risk"] = json!(risk);
+        finding
+    };
+    let findings = json!([
+        told("fix now", "The export page shows an error.", "none"),
+        told("fix now", "A label may be cut off.", "none"),
+        told("optional", "A list could load sooner.", "none"),
+        told("fix now", "A saved cart may be lost.", "data"),
+    ]);
+    let mut reviewer = Skipping {
+        review: FakeReviewer::answering(vec![Ok(recommended_answer("fix now", findings))]),
+        asked: vec![0, 1, 3],
+        skipped: vec![1, 3],
+    };
+
+    let outcome = run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let DeliveryReviewOutcome::Reviewed(review) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let shown = review.judged_findings();
+    assert_eq!(shown[0]["plain"], "The export page shows an error.");
+    let folds: Vec<&Value> = (0..4).map(|at| &shown[at]["fold"]).collect();
+    assert_eq!(
+        folds,
+        [
+            &Value::Null,
+            &json!("skipped"),
+            &json!("optional"),
+            &Value::Null
+        ],
+        "{shown}"
+    );
+    let asked = &reviewer.review.prompts[0];
+    assert!(asked.contains("\"plain\""), "{asked}");
+    assert!(asked.contains("\"risk\""), "{asked}");
 }
