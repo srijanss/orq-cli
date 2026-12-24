@@ -284,6 +284,32 @@ fn a_recommendation_its_findings_contradict_is_corrected_to_the_strictest_action
 }
 
 #[test]
+fn a_problem_from_before_the_run_is_never_to_fix_now_and_any_other_keeps_its_action() {
+    let cases = [
+        ("already there", "critical", "fix now", "new feature"),
+        ("already there", "high", "fix now", "new feature"),
+        ("already there", "medium", "fix now", "optional"),
+        ("already there", "low", "no action", "no action"),
+        ("made worse", "high", "fix now", "fix now"),
+        ("this run", "high", "fix now", "fix now"),
+        ("cannot tell", "high", "fix now", "fix now"),
+        ("long ago", "high", "fix now", "fix now"),
+    ];
+    for (origin, severity, said, kept) in cases {
+        let mut finding = acted("security", severity, said);
+        finding["origin"] = json!(origin);
+
+        let text = recommended("fix now", &["security"], json!([finding]));
+        let review = parse_delivery_review(&text).unwrap();
+
+        let finding = &review["findings"][0];
+        assert_eq!(finding["action"], kept, "{origin}, {severity}");
+        let known = (origin != "long ago").then_some(origin);
+        assert_eq!(finding["origin"].as_str(), known);
+    }
+}
+
+#[test]
 fn a_recommended_answer_with_no_findings_is_refused_when_an_area_or_the_recommendation_says_it_has_some(
 ) {
     let lost = [

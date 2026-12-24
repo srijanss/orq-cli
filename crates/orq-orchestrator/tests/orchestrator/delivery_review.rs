@@ -14,7 +14,7 @@ use orq_orchestrator::{
 };
 use serde_json::{json, Value};
 
-use crate::support::{git, repo_world, RepoWorld as World};
+use crate::support::{append_event, git, repo_world, RepoWorld as World};
 
 /// A repository on `main` with a linked worktree on `fix--COM-02` holding one commit of its own.
 fn world(tag: &str) -> World {
@@ -1135,6 +1135,174 @@ fn a_send_back_starts_with_the_fix_now_findings_chosen() {
     git(&w.worktree, &["commit", "-qam", "again"]);
     run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
     assert_eq!(fix_now_findings(&stored(&w)), Vec::<usize>::new());
+}
+
+// ---------------------------------------------------------------- old problems and earlier send backs
+
+/// `finding`, which the reviewer says was `origin`.
+fn from_before(mut finding: Value, origin: &str) -> Value {
+    finding["origin"] = json!(origin);
+    finding
+}
+
+#[test]
+fn an_old_problem_marked_fix_now_is_listed_but_not_to_fix_now() {
+    let w = world("old-problem");
+    let old = acted_finding("security", "critical", "fix now", "a real leak");
+    let mut agents = FakeAgents {
+        reviewer: FakeReviewer::answering(vec![Ok(recommended_answer(
+            "fix now",
+            json!([from_before(old, "already there")]),
+        ))]),
+        second: FakeReviewer::answering(vec![]),
+    };
+
+    reviewed_detail(&w, &mut agents);
+
+    let stored = stored(&w);
+    assert_eq!(stored["review"]["findings"][0]["action"], "new feature");
+    assert_eq!(stored["review"]["findings"][0]["origin"], "already there");
+    assert_eq!(stored["review"]["recommendation"], "keep, fix later");
+    assert_eq!(fix_now_findings(&stored), Vec::<usize>::new());
+    assert!(agents.second.prompts.is_empty(), "nothing to fix now");
+    let asked = section(&agents.reviewer.prompts[0], "Answer");
+    for origin in ["this run", "made worse", "already there", "cannot tell"] {
+        assert!(asked.contains(&format!("\"{origin}\"")), "{asked}");
+    }
+}
+
+/// `run-1`, reviewed as `fix_now_review` does, then sent back as the `sent` payloads say, each cancelled
+/// but for the last, and carried on as `run-2`, reviewed the same way: the prompts of the second round's
+/// review and second look.
+fn second_round(w: &World, sent: &[Value]) -> [String; 2] {
+    let nobody = || FakeReviewer::answering(vec![]);
+    reviewed_detail(w, &mut fix_now_review(nobody()));
+    for (n, payload) in sent.iter().enumerate() {
+        if n > 0 {
+            orq_orchestrator::cancel_send_back(&w.store, "run-1").unwrap();
+        }
+        append_event(
+            &w.store,
+            "run-1",
+            "delivery_review.sent_back",
+            payload.clone(),
+        );
+    }
+    carried_on(w);
+    let mut agents = fix_now_review(nobody());
+    run_delivery_review(&w.store, "run-2", &request(), &mut agents).unwrap();
+    [
+        agents.reviewer.prompts.remove(0),
+        agents.second.prompts.remove(0),
+    ]
+}
+
+/// `run-1` is resumed as `run-2`, on its branch and worktree.
+fn carried_on(w: &World) {
+    let mut record = w.store.load("run-1").unwrap();
+    record.run_id = "run-2".to_string();
+    w.store.create(&record).unwrap();
+    append_event(
+        &w.store,
+        "run-1",
+        "run.resumed",
+        json!({"resumed_as": "run-2"}),
+    );
+    append_event(
+        &w.store,
+        "run-2",
+        "run.sessions_carried",
+        json!({"from": "run-1", "sessions": []}),
+    );
+}
+
+/// The earlier send backs `prompt` gives, as its reader parses them.
+fn earlier_send_backs(prompt: &str) -> Value {
+    let given = section(prompt, "Earlier send backs of this work");
+    let (start, end) = (given.find("\n[").unwrap(), given.rfind(']').unwrap());
+    serde_json::from_str(&given[start..=end]).unwrap()
+}
+
+#[test]
+fn the_second_rounds_review_and_second_look_get_the_owners_note_but_not_a_cancelled_ones() {
+    let w = world("second-round");
+
+    let prompts = second_round(
+        &w,
+        &[
+            json!({"findings": [0], "note": "drop the orders table"}),
+            json!({"findings": [1], "note": "a blank date stays today"}),
+        ],
+    );
+
+    for prompt in prompts {
+        assert!(!prompt.contains("drop the orders table"), "{prompt}");
+        let given = earlier_send_backs(&prompt);
+        assert_eq!(given.as_array().unwrap().len(), 1, "{given}");
+        assert_eq!(given[0]["owner_note"], "a blank date stays today");
+        let findings = given[0]["findings"].as_array().unwrap();
+        let sent: Vec<&Value> = findings.iter().map(|f| &f["sent_back"]).collect();
+        assert_eq!(sent, [false, true, false], "{given}");
+        assert_eq!(findings[1]["problem"], "fix now: mine.txt is off");
+    }
+}
+
+#[test]
+fn a_send_back_orq_made_by_itself_is_not_given_as_the_owners_decision() {
+    let w = world("automatic");
+
+    let prompts = second_round(
+        &w,
+        &[json!({"findings": [1], "note": "sent back automatically", "by": "orq"})],
+    );
+
+    for prompt in prompts {
+        let given = &earlier_send_backs(&prompt)[0];
+        assert!(given.get("owner_note").is_none(), "{given}");
+        assert_eq!(given["made_by"], "orq", "{given}");
+        assert_eq!(given["findings"][1]["sent_back"], true, "{given}");
+    }
+}
+
+#[test]
+fn a_secret_in_an_earlier_send_back_is_hidden_also_where_a_long_note_is_cut() {
+    let secret = "ghp_0123456789abcdefghij0123";
+    // The history is cut to a size below this note's: the secret is at each place a cut could be.
+    let long = format!("{secret} ").repeat(2_000);
+    for (tag, note) in [("secret", format!("keep {secret} as it is")), ("cut", long)] {
+        let w = world(tag);
+        let prompts = second_round(&w, &[json!({"findings": [1], "note": note})]);
+
+        for prompt in prompts {
+            assert!(!prompt.contains("ghp_"), "{tag}: {prompt}");
+            assert_eq!(earlier_send_backs(&prompt)[0]["made_by"], "the owner");
+        }
+    }
+}
+
+#[test]
+fn before_the_run_is_before_its_first_round_also_when_that_round_is_merged() {
+    let w = world("first-round");
+    let mut first = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+    assert!(matches!(land(&w, &mut first), Landing::Merged { .. }));
+    carried_on(&w);
+    git(&w.worktree, &["rm", "-q", "a.txt"]);
+    git(&w.worktree, &["commit", "-q", "-m", "delete a.txt"]);
+    let mut agents = fix_now_review(FakeReviewer::answering(vec![]));
+
+    run_delivery_review(&w.store, "run-2", &request(), &mut agents).unwrap();
+
+    let file = "delivery-review-before.diff";
+    for prompt in [&agents.reviewer.prompts[0], &agents.second.prompts[0]] {
+        let given = section(prompt, "The code from before the run");
+        assert!(given.contains(&w.base) && given.contains(file), "{given}");
+    }
+    let diff = w.store.read_run_file("run-2", file, 1 << 20).unwrap();
+    let diff = String::from_utf8(diff.unwrap()).unwrap();
+    assert!(diff.contains("+mine"), "the merged round's change: {diff}");
+    let old = git(&w.worktree, &["show", &format!("{}:a.txt", w.base)]);
+    let removed = format!("\n-{}", old.lines().next().unwrap());
+    assert!(diff.contains(&removed), "a deleted file's text: {diff}");
 }
 
 // ---------------------------------------------------------------- the second look at "fix now"

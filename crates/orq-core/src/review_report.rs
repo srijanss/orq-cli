@@ -366,6 +366,7 @@ fn non_empty(value: &Value) -> Option<String> {
 /// An answer in the recommended form (a `recommendation`, or an `action` on a finding) instead keeps
 /// each finding's own severity, its action and why, the summary and the recommendation (see
 /// [`recommended_review`]); every finding then needs an action, and the verdict follows the recommendation.
+/// It also keeps where the problem comes from, when that is said: one that was already there is not "fix now".
 pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     let answer = answer_object(text).ok_or("the answer holds no JSON object")?;
     let listed = answer.get("ok").is_some() || answer.get("not_applicable").is_some();
@@ -443,6 +444,19 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
                         FINDING_ACTIONS.join(", ")
                     )
                 })?;
+            // An unknown origin says nothing: the finding stands as one the run caused.
+            let origin = finding["origin"]
+                .as_str()
+                .filter(|o| FINDING_ORIGINS.contains(o));
+            if let Some(origin) = origin {
+                kept["origin"] = json!(origin);
+            }
+            let serious = kept["severity"] == "critical" || kept["severity"] == "high";
+            let action = match (origin, action) {
+                (Some(ALREADY_THERE), "fix now") if serious => "new feature",
+                (Some(ALREADY_THERE), "fix now") => "optional",
+                _ => action,
+            };
             kept["action"] = json!(action);
             kept["why"] = json!(non_empty(&finding["why"]).unwrap_or_default());
         }
@@ -597,6 +611,10 @@ fn listed_areas(answer: &Value) -> Result<Vec<Value>, String> {
 
 /// What a reviewer may say to do about a finding, most urgent first.
 pub const FINDING_ACTIONS: [&str; 4] = ["fix now", "new feature", "optional", "no action"];
+/// The origin of a problem the run neither caused nor made worse: it is never "fix now".
+const ALREADY_THERE: &str = "already there";
+/// Where a reviewer may say a finding's problem comes from.
+pub const FINDING_ORIGINS: [&str; 4] = ["this run", "made worse", ALREADY_THERE, "cannot tell"];
 /// The severities a reviewer may judge a finding.
 pub const FINDING_SEVERITIES: [&str; 4] = ["critical", "high", "medium", "low"];
 /// What a reviewer may recommend for the whole delivery.
