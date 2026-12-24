@@ -1,6 +1,8 @@
 //! A run that stops asks for advice as it ends and does not wait for it; `orq serve` gives it, with the
-//! run's implementer as a read-only session in the run's worktree.
+//! run's implementer as a read-only session in the run's worktree, and resumes the run with it where the
+//! project asks for that.
 
+use orq_core::project_settings::{ProjectSettings, SaveOutcome};
 use orq_test_support::{write_executable, write_ledger_bytes};
 use serde_json::json;
 
@@ -8,8 +10,8 @@ use crate::chore_kind_run::orq_in_project;
 use crate::orq_serve::{announced, plain_serve};
 use crate::support::{github, printed, wait_until, ProviderWorld, World};
 
-/// A run of a `kind` feature whose session failed, with a `claude` that answers a read-only session.
-fn failed_run(tag: &str, kind: &str) -> ProviderWorld {
+/// A project with a `kind` feature whose sessions fail, with a `claude` that answers a read-only session.
+fn failing_world(tag: &str, kind: &str) -> ProviderWorld {
     let w = World::new("orq-cli-run-advice", tag);
     let entries = json!([{"featureName": "COM-01", "status": "pending", "dependsOn": [], "kind": kind,
         "description": "Keep the total in cents.", "testFile": "tests/feature_test.rs", "targetFiles": []}]);
@@ -21,6 +23,7 @@ fn failed_run(tag: &str, kind: &str) -> ProviderWorld {
         "what_happened": "The session ended before it wrote anything.",
         "recommendation": "resume as it is",
         "why": "Nothing in the code is wrong.",
+        "needs_owner": false,
     });
     std::fs::write(bin.join("advice.json"), answer.to_string()).unwrap();
     write_executable(
@@ -31,13 +34,22 @@ fn failed_run(tag: &str, kind: &str) -> ProviderWorld {
             dir = bin.display()
         ),
     );
-    let w = w.with_provider(github().build());
+    w.with_provider(github().build())
+}
+
+/// Runs the project's feature, which fails.
+fn fail(w: &ProviderWorld) {
     let args = ["run", "--feature", "COM-01", "--remote", "origin"];
     let out = orq_in_project(
-        &w,
+        w,
         &[&args[..], &["--target", "main", "--no-ci-check"]].concat(),
     );
     assert!(!out.status.success(), "{}", printed(&out));
+}
+
+fn failed_run(tag: &str, kind: &str) -> ProviderWorld {
+    let w = failing_world(tag, kind);
+    fail(&w);
     w
 }
 
@@ -66,6 +78,46 @@ fn a_failed_run_ends_without_its_advice_and_orq_serve_gives_it() {
     let worktree = std::fs::canonicalize(store.load(&run_id).unwrap().worktree).unwrap();
     assert_eq!(seen("advised-in").trim(), worktree.to_str().unwrap());
     assert!(seen("advice-prompt").contains("Keep the total in cents."));
+}
+
+#[test]
+fn orq_serve_resumes_a_failed_run_with_its_advice_and_its_owner_hears_only_of_the_stop_that_is_theirs(
+) {
+    let w = failing_world("resumed", "tdd");
+    let heard = w.base.join("heard.txt");
+    w.run_settings(&format!(
+        "explain_failures = false\nnotify_cmd = [\"sh\", \"-c\", \"printf '%s\\\\n' \\\"$NOTIFY_MESSAGE\\\" >> '{}'\"]\n",
+        heard.display()
+    ));
+    let root = std::fs::canonicalize(w.repo.root()).unwrap();
+    let settings = ProjectSettings {
+        resume_stopped_runs: true,
+        ..ProjectSettings::default()
+    };
+    let mut saved = orq_core::store::Store::open(&w.roots().database()).unwrap();
+    let revision = saved.project_settings(&root).unwrap().revision;
+    let outcome = saved.save_project_settings(&root, revision, &settings);
+    assert!(matches!(outcome.unwrap(), SaveOutcome::Saved { .. }));
+    let mut serve = World::orq(&w, &w.path);
+    serve
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("ORQ_REMOTE_PROJECTS_ROOT", root.parent().unwrap())
+        .current_dir(&root);
+    let _server = announced(serve);
+
+    fail(&w);
+    let store = w.store();
+    wait_until("the run is resumed", || store.run_ids().unwrap().len() == 2);
+    wait_until("the owner is told", || heard.exists());
+
+    // The resumed run stopped on the same problem, which leaves it to the owner.
+    let heard = std::fs::read_to_string(&heard).unwrap();
+    assert_eq!(heard.lines().count(), 1, "{heard}");
+    assert!(
+        heard.contains("COM-01") && heard.contains("a decision is needed"),
+        "{heard}"
+    );
+    assert_eq!(store.run_ids().unwrap().len(), 2);
 }
 
 #[test]

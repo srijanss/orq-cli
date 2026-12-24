@@ -16,9 +16,11 @@ use orq_core::project_settings::ProjectSettings;
 use orq_core::remote_inbox::{handle_with_body, ProjectsProvider, RemoteConfig, Request};
 use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle};
 use orq_core::storage::StorageRoots;
+use orq_core::store::push::NewSubscription;
 use orq_core::store::Store;
 use orq_orchestrator::{Event, RunRecord, RunStore};
 use orq_remote::projects::{LaunchError, QueueRound, RunLauncher, StoreProjects};
+use orq_remote::web_push::Sending;
 use serde_json::{json, Value};
 
 use crate::web_deps;
@@ -546,6 +548,55 @@ pub fn wait_for(roots: &StorageRoots, run: &str, kind: &str) -> Option<Event> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// A push service on loopback that takes everything sent to it; its endpoint.
+fn push_service() -> String {
+    use std::io::{BufRead, BufReader};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/push/one", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut length, mut header) = (0, String::new());
+            while reader.read_line(&mut header).unwrap_or(0) > 2 {
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                header.clear();
+            }
+            let _ = reader.read_exact(&mut vec![0u8; length]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    endpoint
+}
+
+/// Subscribes one device to the server's pushes, which reach it.
+pub fn subscribe_device(roots: &StorageRoots) {
+    use orq_remote::web_push::base64url_encode;
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    let device = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let public = device.public_key().to_encoded_point(false);
+    let subscription = NewSubscription {
+        endpoint: push_service(),
+        p256dh: base64url_encode(public.as_bytes()),
+        auth: base64url_encode(&[7u8; 16]),
+        label: "phone".into(),
+    };
+    let store = Store::open(&roots.database()).unwrap();
+    store.add_push_subscription(&subscription, 1).unwrap();
+}
+
+/// How many notifications of `sends` reached a device, once each was sent.
+pub fn reached(sends: Vec<Sending>) -> usize {
+    let reached = sends.into_iter().map(|send| send.join().unwrap());
+    reached.sum()
 }
 
 /// What the review refresh saved about the run's MR, !12: `state` at the provider.

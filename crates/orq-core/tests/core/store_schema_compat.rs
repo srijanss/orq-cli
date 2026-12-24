@@ -44,10 +44,14 @@ fn upgrade_as_newer_orq(db: &std::path::Path, breaking: bool) -> u32 {
 }
 
 #[test]
-fn version_20_only_adds_the_members_of_a_queued_group() {
-    let db = scratch("v20");
+fn versions_20_and_21_only_add_columns() {
+    let db = scratch("v21");
     drop(Store::open(&db).unwrap());
-    assert_eq!(Store::LATEST_VERSION, 20);
+    assert_eq!(Store::LATEST_VERSION, 21);
+    assert!(
+        !orq_core::store::is_breaking(21),
+        "migration 21 only adds resume_stopped_runs, with a default"
+    );
     assert!(
         !orq_core::store::is_breaking(20),
         "migration 20 only adds the queue's group members column"

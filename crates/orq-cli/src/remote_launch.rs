@@ -270,6 +270,28 @@ impl RunLauncher for CliLauncher {
         // `orq run merge --set-aside` resumes the run, so it carries on as a resumed run does.
         self.carry_on(run, &["merge", run, "--set-aside"], repo)
     }
+
+    fn tell_owner(&self, repo: &Path, run: &str, why: &str) {
+        let not_told =
+            |err: String| eprintln!("orq: cannot tell the owner that {run} stopped: {err}");
+        let Some(root) = crate::pipeline::state_root() else {
+            return not_told("no state location".to_string());
+        };
+        let settings =
+            match orq_orchestrator::load_run_settings(repo, &|name| std::env::var(name).ok()) {
+                Ok(settings) => settings,
+                Err(err) => return not_told(format!("run settings: {err}")),
+            };
+        let store = orq_orchestrator::RunStore::new(&root);
+        let events = store.events(run).unwrap_or_default();
+        let ending = match orq_orchestrator::summarize_run(&events).phase {
+            orq_orchestrator::RunPhase::Failed => "failed",
+            _ => "blocked",
+        };
+        let features = orq_orchestrator::run_members(&store, run);
+        let features = features.map_or_else(|_| run.to_string(), |features| features.join(","));
+        crate::pipeline::announce(&settings, repo, &features, ending, Some(why), None);
+    }
 }
 
 impl CliLauncher {

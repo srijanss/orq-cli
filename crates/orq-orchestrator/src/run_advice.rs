@@ -36,11 +36,13 @@ const ADVICE_DIR: &str = "run-advice";
 /// Its folder of the endings still to be looked into, and that of the advice given.
 const WAITING: &str = "waiting";
 const GIVEN: &str = "given";
+/// Its folder of the stops whose run may still be resumed by itself.
+pub(crate) const HELD: &str = "stopped";
 /// The largest request or advice read back.
 const MAX_STORED_BYTES: u64 = 1024 * 1024;
 
-const RESUME_WITH_ANSWER: &str = "resume with this answer";
-const RESUME_AS_IS: &str = "resume as it is";
+pub(crate) const RESUME_WITH_ANSWER: &str = "resume with this answer";
+pub(crate) const RESUME_AS_IS: &str = "resume as it is";
 const DISCARD: &str = "discard";
 const NEEDS_SHELL: &str = "needs you in the shell";
 
@@ -178,8 +180,8 @@ fn delivered_commits(
     final_commits(record, repo?, &format!("refs/heads/{}", record.branch)).ok()
 }
 
-/// Held while a request is written, or read again and removed.
-fn lock_requests(store: &RunStore) -> Result<fs::File, StoreError> {
+/// Held while a request or a held stop is written, or read again and removed.
+pub(crate) fn lock_requests(store: &RunStore) -> Result<fs::File, StoreError> {
     let lock = open_lock(store, ".requests")?;
     lock.lock()?;
     Ok(lock)
@@ -211,9 +213,6 @@ fn drop_request(store: &RunStore, run_id: &str, request: &Value) -> Result<(), S
 /// checkout, which has a card of its own.
 fn wants_advice(events: &[Event]) -> bool {
     let summary = summarize_run(events);
-    let stopped = |event: &Event| {
-        event.kind == "run.failed" && event.payload["reason"] == STOPPED_BY_THE_USER
-    };
     matches!(
         summary.phase,
         RunPhase::Blocked | RunPhase::Failed | RunPhase::NeedsReview
@@ -221,7 +220,12 @@ fn wants_advice(events: &[Event]) -> bool {
         && !(summary.phase == RunPhase::Blocked && crate::waiting_on_dirty_checkout(events))
         && !events
             .iter()
-            .any(|event| event.kind == "plan.requested" || stopped(event))
+            .any(|event| event.kind == "plan.requested" || stopped_by_owner(event))
+}
+
+/// Whether `event` ended the run because its owner stopped it.
+pub(crate) fn stopped_by_owner(event: &Event) -> bool {
+    event.kind == "run.failed" && event.payload["reason"] == STOPPED_BY_THE_USER
 }
 
 /// Whether a run that ended well has messages for its owner to be looked into: it left some, was not resumed
@@ -243,7 +247,7 @@ fn ended_well(event: &Event) -> bool {
 
 /// The event that ended the run last. Of good endings in a row it is the first: a run that waited for review
 /// and is then merged stands where it stood.
-fn last_ending(events: &[Event]) -> Option<&Event> {
+pub(crate) fn last_ending(events: &[Event]) -> Option<&Event> {
     let mut endings = events.iter().rev().filter(|event| {
         matches!(
             event.kind.as_str(),
@@ -327,7 +331,7 @@ pub fn advise_next(
     adviser: &mut dyn Adviser,
     stopping: &dyn Fn() -> bool,
 ) -> Result<bool, StoreError> {
-    let waiting = waiting_runs(store)?;
+    let waiting = runs_with(store, WAITING)?;
     if waiting.is_empty() {
         return Ok(false);
     }
@@ -396,9 +400,9 @@ pub fn advise_next(
     Ok(false)
 }
 
-/// The runs with a request, the longest waiting first.
-fn waiting_runs(store: &RunStore) -> Result<Vec<String>, StoreError> {
-    let entries = match fs::read_dir(store.root().join(ADVICE_DIR).join(WAITING)) {
+/// The runs with a file of `kind`, the one written longest ago first.
+pub(crate) fn runs_with(store: &RunStore, kind: &str) -> Result<Vec<String>, StoreError> {
+    let entries = match fs::read_dir(store.root().join(ADVICE_DIR).join(kind)) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err.into()),
@@ -1111,6 +1115,7 @@ fn log_tail(path: &Path) -> Option<String> {
 /// `run_id` was removed with its folder: what is left of its advice is the feature it suggested, if any.
 pub(crate) fn run_removed(store: &RunStore, run_id: &str) -> Result<(), StoreError> {
     remove(&file(store, WAITING, run_id)?)?;
+    remove(&file(store, HELD, run_id)?)?;
     let path = file(store, GIVEN, run_id)?;
     let Ok(Some(given)) = read(&path) else {
         return remove(&path);
@@ -1128,15 +1133,15 @@ pub(crate) fn run_removed(store: &RunStore, run_id: &str) -> Result<(), StoreErr
     write(&path, &kept)
 }
 
-/// Where a run's request ([`WAITING`]) or advice ([`GIVEN`]) is kept.
-fn file(store: &RunStore, kind: &str, run_id: &str) -> Result<PathBuf, StoreError> {
+/// Where a run's request ([`WAITING`]), its advice ([`GIVEN`]) or its held stop ([`HELD`]) is kept.
+pub(crate) fn file(store: &RunStore, kind: &str, run_id: &str) -> Result<PathBuf, StoreError> {
     // Refuses an id that is not a plain name.
     store.run_dir(run_id)?;
     let dir = store.root().join(ADVICE_DIR).join(kind);
     Ok(dir.join(format!("{run_id}.json")))
 }
 
-fn read(path: &Path) -> Result<Option<Value>, StoreError> {
+pub(crate) fn read(path: &Path) -> Result<Option<Value>, StoreError> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1148,7 +1153,7 @@ fn read(path: &Path) -> Result<Option<Value>, StoreError> {
 }
 
 /// Writes `value` whole or not at all, readable by its owner only.
-fn write(path: &Path, value: &Value) -> Result<(), StoreError> {
+pub(crate) fn write(path: &Path, value: &Value) -> Result<(), StoreError> {
     use std::os::unix::fs::OpenOptionsExt;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(dir) = path.parent() {
@@ -1169,7 +1174,7 @@ fn write(path: &Path, value: &Value) -> Result<(), StoreError> {
     Ok(written?)
 }
 
-fn remove(path: &Path) -> Result<(), StoreError> {
+pub(crate) fn remove(path: &Path) -> Result<(), StoreError> {
     match fs::remove_file(path) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
         _ => Ok(()),

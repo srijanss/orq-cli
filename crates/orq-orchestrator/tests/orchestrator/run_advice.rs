@@ -26,15 +26,15 @@ fn world(tag: &str) -> World {
 }
 
 /// A session that gives `answer`, after doing `meanwhile`, and keeps the prompts it was given.
-struct FakeAdviser<'a> {
-    answer: Result<String, String>,
+pub struct FakeAdviser<'a> {
+    pub answer: Result<String, String>,
     prompts: Vec<String>,
     meanwhile: Box<dyn FnMut() + 'a>,
     investigates: bool,
 }
 
 impl<'a> FakeAdviser<'a> {
-    fn answering(answer: impl ToString) -> Self {
+    pub fn answering(answer: impl ToString) -> Self {
         FakeAdviser {
             answer: Ok(answer.to_string()),
             prompts: Vec::new(),
@@ -100,7 +100,7 @@ fn shown(w: &World) -> Option<Value> {
     run_advice(&w.store, "run-1").unwrap()
 }
 
-fn resume_answer() -> Value {
+pub fn resume_answer() -> Value {
     json!({
         "what_happened": "The session stopped to ask which file to write. Nothing is broken.",
         "recommendation": "resume with this answer",

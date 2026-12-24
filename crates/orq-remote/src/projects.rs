@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 
 use orq_core::retention::PrunePlan;
 
+mod auto_resume;
 mod cleanup;
 mod plan;
 mod push_target;
 mod queue;
+pub use auto_resume::{start_resume_rounds, ResumeRounds};
 pub use queue::release::{HarnessAgent, ReleaseAgent};
 pub use queue::{
     action_label, change_queue, project_queue_json, queue_json, start_queue_rounds, QueueRound,
@@ -1275,6 +1277,9 @@ impl StoreProjects {
             let Some(project_id) = web_ids.get(&event.project_id) else {
                 continue;
             };
+            if kind == "failed" && self.keeps_back(project_id, &event) {
+                continue;
+            }
             let push = crate::web_push::Push {
                 kind,
                 project_id: project_id.clone(),
@@ -1416,6 +1421,13 @@ pub struct StoreProjects {
     /// Held by a round of the queues and by the web's Start, so that each counts the slots the other
     /// took: the two never start runs at once.
     queue_starts: std::sync::Mutex<()>,
+    /// Held while a stopped run is resumed, by its owner or by itself, so that one stop is resumed once.
+    /// Taken after `queue_starts` where both are.
+    resumes: std::sync::Mutex<()>,
+    /// Why each held stop could not be looked at in the last round, by run: logged only when it changes.
+    held_errors: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// When this server started.
+    serving_since: std::time::SystemTime,
     backfilled: std::sync::Once,
     report_builder: Option<ReportBuilder>,
     server: Option<std::sync::Arc<dyn orq_core::remote_inbox::ServerControl>>,
@@ -1544,6 +1556,9 @@ impl StoreProjects {
             accepting: Default::default(),
             before_queue_slot_count: None,
             queue_starts: Default::default(),
+            resumes: Default::default(),
+            held_errors: Default::default(),
+            serving_since: std::time::SystemTime::now(),
             backfilled: std::sync::Once::new(),
             report_builder: None,
             server: None,
@@ -1919,7 +1934,7 @@ impl StoreProjects {
             return Ok(RunControlOutcome::Refused(why));
         }
         carried_on(
-            launcher.resume_with(&project.path, run, request),
+            self.resume_for_owner(&**launcher, store, &project.path, run, request),
             &project.path,
         )
     }
@@ -2041,6 +2056,7 @@ impl StoreProjects {
             "pull_target_before_runs": stored.settings.pull_target_before_runs,
             "after_merge": stored.settings.after_merge.as_str(),
             "delivery_review": stored.settings.delivery_review,
+            "resume_stopped_runs": stored.settings.resume_stopped_runs,
             "target_branch": queue::project_target(&git.root),
             "revision": stored.revision,
         });
@@ -2551,6 +2567,10 @@ pub trait RunLauncher {
             "this server cannot merge runs".to_string(),
         ))
     }
+
+    /// Tells the owner of run `run` of the project at `repo`, the way the run itself would have, that it stays
+    /// stopped and `why`. The devices are told by the server.
+    fn tell_owner(&self, _repo: &Path, _run: &str, _why: &str) {}
 }
 
 /// Cleans up storage the way the CLI's prune does. The server never prunes by itself: whoever builds it supplies this.
@@ -3022,7 +3042,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             Err(why) if why.starts_with("cannot ") => return Err(why),
             Err(why) => return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why))),
         };
-        let resumed = launcher.resume_with(
+        let resumed = self.resume_for_owner(
+            &**launcher,
+            &store,
             &project.path,
             run,
             &ResumeRequest {
@@ -4274,6 +4296,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             // Advice that cannot be read leaves the page as it is without any.
             if let Ok(Some(advice)) = orq_orchestrator::run_advice(&store, run) {
                 shown["advice"] = advice_shown(advice, &ledger);
+            }
+            if let Some(resumes) = auto_resume::resumes_shown(&store, run) {
+                shown["auto_resumes"] = resumes;
             }
             let entry = ledger
                 .iter()

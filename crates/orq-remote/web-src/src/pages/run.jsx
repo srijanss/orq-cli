@@ -8,7 +8,7 @@ import { ledgerKindOf } from "../lib/features.js";
 import { LOG_FILE } from "../lib/logs.js";
 import { RUN_ID, featureHref } from "../lib/paths.js";
 import { ACCEPTABLE, DELIVERED, endingReasonOf, isOrchestration } from "../lib/runs.js";
-import { spanText, validTime } from "../lib/time.js";
+import { epochTime, spanText, validTime } from "../lib/time.js";
 import { CleanupCard } from "../components/cleanup-card.jsx";
 import { DeliveryReview, NOTE_LIMIT, Usage, offersSendBack } from "../components/delivery-review.jsx";
 import { DirtyCheckout } from "../components/dirty-checkout.jsx";
@@ -36,14 +36,17 @@ function deliveryOf(run) {
   return typeof run.delivery === "string" && Object.hasOwn(RUN_DELIVERIES, run.delivery) ? RUN_DELIVERIES[run.delivery] : null;
 }
 
-// The runs a resume joined this one to: the run that continued it, and the run it continued. Each is a link
-// to that run's page when its id is one, and plain text otherwise; null when the run names neither.
+// A run's id as a link to its page, or as plain text when it is not one.
+function runLink(id, listPath) {
+  if (!RUN_ID.test(id)) return id;
+  const href = listPath + "/" + encodeURIComponent(id);
+  return <a href={href} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(href); } }}>{id}</a>;
+}
+
+// The runs a resume joined this one to: the run that continued it, and the run it continued; null when the
+// run names neither.
 function ResumeLinks({ run, listPath }) {
-  const linked = (id) => {
-    if (!RUN_ID.test(id)) return id;
-    const href = listPath + "/" + encodeURIComponent(id);
-    return <a href={href} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(href); } }}>{id}</a>;
-  };
+  const linked = (id) => runLink(id, listPath);
   const parts = [];
   if (run.state === "resumed" && typeof run.resumed_as === "string") parts.push(<span key="as" data-resumed-as>{"Continued as "}{linked(run.resumed_as)}</span>);
   if (typeof run.resumed_from === "string") parts.push(<span key="from" data-resumed-from>{"Resumed from "}{linked(run.resumed_from)}</span>);
@@ -59,6 +62,30 @@ function ResumeAnswer({ run }) {
       <span className="muted">Answered when resumed:</span>
       <p className="run-answer-text" style={{ whiteSpace: "pre-wrap", margin: 0 }}>{run.answer}</p>
     </div>
+  );
+}
+
+// The resumes orq did by itself of this run and the runs it continues, the first one first, each with the
+// advice's answer it used (redacted by the server); null when there were none.
+function AutoResumes({ run, listPath }) {
+  const resumes = listOf(run.auto_resumes).filter((resume) => resume !== null && typeof resume === "object" && isText(resume.run_id));
+  if (resumes.length === 0) return null;
+  return (
+    <ul className="feature-detail-sub run-resume-links" data-auto-resumes>
+      {resumes.map((resume, at) => (
+        <li key={at} data-auto-resume={resume.run_id}>
+          {"orq resumed "}{runLink(resume.run_id, listPath)}{" by itself"}
+          {isText(resume.resumed_as) ? <>{" as "}{runLink(resume.resumed_as, listPath)}</> : null}
+          {Number.isInteger(resume.at) ? <>{" "}<Moment at={epochTime(resume.at)} /></> : null}
+          {isText(resume.answer) ? (
+            <>
+              {", with the advice's answer:"}
+              <p className="run-answer-text" data-auto-resume-answer style={{ whiteSpace: "pre-wrap", margin: 0 }}>{resume.answer}</p>
+            </>
+          ) : ", without an answer"}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -990,6 +1017,7 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
           {run.delivery === "merge_local" && follow !== null && projectId !== null ?<Unpushed unpushed={run.unpushed ?? null} push={{ token: follow.token, projectId }} /> : null}
           <ResumeLinks run={run} listPath={listPath} />
           <ResumeAnswer run={run} />
+          <AutoResumes run={run} listPath={listPath} />
           {run.kind === "plan" ? <PlanProposal plan={run.plan === undefined ? null : run.plan} projectId={projectId} apiRun={follow === null ? null : follow.base} control={control} /> : null}
           {validTime(run.started_at) === null && delivery === null ? null : (
             <p className="feature-detail-sub run-detail-sub">

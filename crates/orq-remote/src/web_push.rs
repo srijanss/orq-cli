@@ -649,7 +649,7 @@ pub fn notify_later(roots: &StorageRoots, push: Push) -> Option<Sending> {
 pub fn kind_of(event: &orq_orchestrator::Event) -> Option<&'static str> {
     match event.kind.as_str() {
         "run.needs_input" => Some("needs_input"),
-        "run.failed" | "run.blocked" => Some("failed"),
+        "run.failed" | "run.blocked" | orq_orchestrator::LEFT_STOPPED => Some("failed"),
         "run.launched" | "run.started" => Some("started"),
         "run.completed" => match event
             .payload

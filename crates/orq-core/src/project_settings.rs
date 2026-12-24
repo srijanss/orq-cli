@@ -346,6 +346,9 @@ pub struct ProjectSettings {
     /// Whether a run's final diff gets one review by the project's reviewer before it is delivered.
     /// On by default.
     pub delivery_review: bool,
+    /// Whether orq resumes a stopped run by itself when its advice recommends it and needs no
+    /// decision of the owner. Off by default.
+    pub resume_stopped_runs: bool,
 }
 
 impl Default for ProjectSettings {
@@ -362,6 +365,7 @@ impl Default for ProjectSettings {
             pull_target_before_runs: true,
             after_merge: AfterMerge::default(),
             delivery_review: true,
+            resume_stopped_runs: false,
         }
     }
 }

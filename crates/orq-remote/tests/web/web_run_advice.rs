@@ -149,6 +149,33 @@ fn the_advice_shows_the_decision_it_needs_from_the_owner() {
 }
 
 #[test]
+fn each_resume_orq_did_by_itself_shows_with_the_answer_it_used() {
+    let mut reply = answered("running", None);
+    reply["json"]["run"]["auto_resumes"] = json!([
+        {"run_id": "r-first", "at": 1_798_000_000, "answer": "Leave <b>that</b> test alone.", "resumed_as": "r-second"},
+        {"run_id": "r-second", "at": 1_798_003_600, "answer": null, "resumed_as": "r-block"},
+    ]);
+    let selectors = [
+        "[data-auto-resume]",
+        "[data-auto-resume=\"r-first\"] [data-auto-resume-answer]",
+        "[data-auto-resume=\"r-second\"]",
+        "[data-auto-resume=\"r-second\"] [data-auto-resume-answer]",
+        "[data-auto-resume] time",
+    ];
+    let responses = vec![reply, projects(), quiet_stream()];
+    let Some(out) = run(
+        json!({"url": "/projects/alpha/orchestrations/r-block", "responses": responses, "steps": with_token(json!([])), "selectors": selectors}),
+    ) else {
+        return;
+    };
+    let frame = last(&out);
+    let counts = selectors.map(|selector| count(frame, selector));
+    assert_eq!(counts, [2, 1, 1, 0, 2].map(|n| json!(n)), "{out}");
+    let answer = "Leave <b>that</b> test alone.";
+    assert!(shows(frame, answer), "{:?}", texts(frame));
+}
+
+#[test]
 fn a_suggested_answer_that_is_withdrawn_or_replaced_while_the_question_is_open_is_not_sent() {
     let mut replaced = advised(true);
     replaced["answer"] = json!("Fix that test.");

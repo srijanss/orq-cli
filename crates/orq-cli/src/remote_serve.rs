@@ -493,6 +493,13 @@ fn run(args: &[OsString]) -> ExitCode {
     // Queued features start on their own, but not while a restart waits for the runs to end.
     let hold = restart.clone();
     let queue_rounds = orq_remote::projects::start_queue_rounds(
+        queued.clone(),
+        std::time::Duration::from_secs(5),
+        move || orq_core::remote_inbox::ServerControl::restart_pending(&*hold),
+    );
+    // So does the resume of a stopped run where its project asks for that; its owner is told of the others.
+    let hold = restart.clone();
+    let resume_rounds = orq_remote::projects::start_resume_rounds(
         queued,
         std::time::Duration::from_secs(5),
         move || orq_core::remote_inbox::ServerControl::restart_pending(&*hold),
@@ -502,6 +509,7 @@ fn run(args: &[OsString]) -> ExitCode {
     // A session that looks into a run is ended, not waited for: the next server starts it again.
     drop(advice_rounds);
     // In-flight requests finish and event streams close as the server stops.
+    drop(resume_rounds);
     drop(queue_rounds);
     drop(push_rounds);
     drop(repair_rounds);

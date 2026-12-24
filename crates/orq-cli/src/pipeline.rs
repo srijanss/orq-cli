@@ -924,7 +924,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         if let Err(err) = orq_orchestrator::record_group(&store, &record, &members) {
             let released = finish(&store);
             let message = format!("cannot record the features of the group: {err:?}");
-            record_end(&store, &record, options, "failed", Some(&message));
+            record_early_failure(&store, &record, options, &settings, &message);
             if let Err(lock) = released {
                 eprintln!("orq: the feature locks of {run_id} were not released: {lock:?}");
             }
@@ -1003,7 +1003,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         if let Err(err) = orq_orchestrator::record_inherited_implement(&store, &record, from) {
             let released = finish(&store);
             let message = format!("cannot record that the agent session already finished: {err:?}");
-            record_end(&store, &record, options, "failed", Some(&message));
+            record_early_failure(&store, &record, options, &settings, &message);
             if let Err(lock) = released {
                 eprintln!("orq: the feature lock of {run_id} was not released: {lock:?}");
             }
@@ -1023,15 +1023,16 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         if let Err(lock) = released {
             message.push_str(&format!("; the feature lock was not released: {lock:?}"));
         }
-        record_end(&store, &record, options, "failed", Some(&message));
-        announce(
-            &settings,
-            repo,
-            &options.features.join(","),
-            "failed",
-            Some(&message),
-            None,
-        );
+        if !record_end(&store, &record, options, "failed", Some(&message)) {
+            announce(
+                &settings,
+                repo,
+                &options.features.join(","),
+                "failed",
+                Some(&message),
+                None,
+            );
+        }
         return Err(other(message));
     }
 
@@ -1143,10 +1144,10 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         );
     }
     // A paused run has not ended: its `run.paused` event is already recorded.
-    if report.ending != Ending::Paused {
+    let left_to_server = report.ending != Ending::Paused && {
         let ending = report.ending.name();
-        record_end(&store, &record, options, ending, report.detail.as_deref());
-    }
+        record_end(&store, &record, options, ending, report.detail.as_deref())
+    };
     if report.ending == Ending::Failed && settings.explain_failures != Some(false) {
         explain_failure(
             options,
@@ -1178,6 +1179,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
             );
             deliver(&settings, repo, report.ending.name(), &message);
         }
+        _ if left_to_server => {}
         _ => announce(
             &settings,
             repo,
@@ -4759,27 +4761,72 @@ fn delivery_agent(
 }
 
 /// Records how a run ended, and asks for advice on an ending that gets any: the run does not wait for it, and
-/// ends the same without it. An investigate run gets none.
+/// ends the same without it. An investigate run gets none. Whether a running `orq serve` tells the owner of
+/// the stop, if the run stays stopped: the run then says nothing.
 fn record_end(
     store: &RunStore,
     record: &RunRecord,
     options: &Options<'_>,
     ending: &str,
     reason: Option<&str>,
-) {
+) -> bool {
     let run_id = &record.run_id;
+    let repo = options.project.root.as_path();
+    let ledger = orq_features::ledger_path(options.project);
+    let advised = investigate_feature(&ledger, options.features).is_none();
+    // Held before the ending is recorded, so that whoever sees the ending sees that it is held.
+    let mut left_to_server = false;
+    if advised && matches!(ending, "failed" | "blocked") && resumes_stopped_runs(options.project) {
+        let withheld = server_runs();
+        match orq_orchestrator::hold_stop(store, run_id, Some(repo), withheld) {
+            Ok(()) => left_to_server = withheld,
+            Err(err) => eprintln!("orq: cannot leave the stop of {run_id} to orq serve: {err:?}"),
+        }
+    }
     if let Err(err) = orq_orchestrator::record_run_completed(store, record, ending, reason) {
         eprintln!("orq: cannot record the end of {run_id}: {err:?}");
-        return;
+        return false;
     }
-    let ledger = orq_features::ledger_path(options.project);
-    if investigate_feature(&ledger, options.features).is_some() {
-        return;
+    if advised {
+        if let Err(err) = orq_orchestrator::request_advice(store, run_id, Some(repo)) {
+            eprintln!("orq: cannot ask for advice on {run_id}: {err:?}");
+        }
     }
-    let repo = Some(options.project.root.as_path());
-    if let Err(err) = orq_orchestrator::request_advice(store, run_id, repo) {
-        eprintln!("orq: cannot ask for advice on {run_id}: {err:?}");
+    left_to_server
+}
+
+/// Records that a run failed before its first step, which nobody is told of, except where the project has its
+/// stopped runs resumed by themselves: there its owner is told of each run that stays stopped.
+fn record_early_failure(
+    store: &RunStore,
+    record: &RunRecord,
+    options: &Options<'_>,
+    settings: &orq_orchestrator::RunSettings,
+    message: &str,
+) {
+    let left_to_server = record_end(store, record, options, "failed", Some(message));
+    if !left_to_server && resumes_stopped_runs(options.project) {
+        let (repo, features) = (&options.project.root, options.features.join(","));
+        announce(settings, repo, &features, "failed", Some(message), None);
     }
+}
+
+/// Whether the project has its stopped runs resumed by themselves, as saved now: the run may have started
+/// before that was changed.
+fn resumes_stopped_runs(project: &orq_git::Project) -> bool {
+    match crate::settings_cmd::project_settings(project) {
+        Ok(settings) => settings.resume_stopped_runs,
+        Err(err) => {
+            eprintln!("orq: {err}");
+            false
+        }
+    }
+}
+
+/// Whether an `orq serve` runs on this machine, which looks at the held stops.
+fn server_runs() -> bool {
+    let roots = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok());
+    roots.is_ok_and(|roots| !crate::remote_serve::live_servers(&roots).is_empty())
 }
 
 /// Looks into stopped runs, and the messages finished runs left, for `orq serve`: a read-only session of each run's own implementer.

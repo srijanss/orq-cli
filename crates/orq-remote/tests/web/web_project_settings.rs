@@ -674,6 +674,40 @@ fn a_stored_push_delivery_says_it_was_removed_and_edit_offers_only_review_or_mer
     );
 }
 
+#[test]
+fn resuming_stopped_runs_by_itself_is_shown_off_and_save_sends_it_turned_on() {
+    let settings = |on: bool, revision: u64| {
+        let mut reply = project_settings("review", revision);
+        reply["json"]["settings"]["resume_stopped_runs"] = json!(on);
+        reply
+    };
+    let ok = json!({"status": 200, "json": {"settings": {}}});
+    let steps = json!([
+        {"click": "[data-project-settings-edit]"},
+        {"click": "[data-resume-stopped-runs]"},
+        {"click": "[data-project-settings-save]"},
+        {"click": "[data-confirm]"},
+    ]);
+    let responses = json!([
+        settings(false, 3),
+        projects(),
+        machine_settings(true),
+        options(),
+        ok,
+        settings(true, 4)
+    ]);
+    let Some(out) = run(responses, steps) else {
+        return;
+    };
+    let shows = |frame: &Value, start: &str| shown(frame).iter().any(|t| t.starts_with(start));
+    let frames = out["frames"].as_array().unwrap();
+    assert!(shows(&frames[1], "Stay stopped"), "{out}");
+    let sent = posts(&out);
+    assert_eq!(sent.len(), 1, "{out}");
+    assert_eq!(body(&sent[0])["resume_stopped_runs"], true, "{out}");
+    assert!(!shows(last(&out), "Stay stopped"), "{out}");
+}
+
 /// The alpha project's settings with its delivery review `on`.
 fn with_delivery_review(on: bool, revision: u64) -> Value {
     let mut reply = project_settings("review", revision);

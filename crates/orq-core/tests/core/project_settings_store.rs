@@ -477,6 +477,31 @@ fn the_delivery_review_is_on_by_default_and_saved_off() {
 }
 
 #[test]
+fn resuming_stopped_runs_is_saved_and_an_older_database_reads_it_as_off() {
+    let (mut store, db) = open("resume-stopped-runs");
+    let alpha = Path::new("/work/alpha");
+    let on = ProjectSettings {
+        resume_stopped_runs: true,
+        ..ProjectSettings::default()
+    };
+    store.save_project_settings(alpha, 0, &on).unwrap();
+    assert_eq!(store.project_settings(alpha).unwrap().settings, on);
+    drop(store);
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("ALTER TABLE project_settings DROP COLUMN resume_stopped_runs;")
+        .unwrap();
+    conn.pragma_update(None, "user_version", 20).unwrap();
+    drop(conn);
+    assert!(
+        !Store::read_project_settings(&db, alpha)
+            .unwrap()
+            .settings
+            .resume_stopped_runs
+    );
+}
+
+#[test]
 fn pulling_the_target_before_runs_is_on_by_default_and_saved_off() {
     let (mut store, db) = open("pull-target");
     let alpha = Path::new("/work/alpha");

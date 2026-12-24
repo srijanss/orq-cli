@@ -52,6 +52,7 @@ mod session_settings;
 mod setup;
 mod start_limits;
 mod stop;
+mod stopped_run;
 mod store;
 mod target_push;
 mod tdd_edit_guard;
@@ -216,6 +217,11 @@ pub use start_limits::{
 };
 pub use stop::{
     owner_state, owner_state_in, run_ending_lock, stop_run, terminate_process, OwnerState,
+};
+pub use stopped_run::{
+    auto_resumes, claim_resume, held_stop, held_stops, hold_stop, leave_stopped, owner_resumes,
+    record_auto_resume_failed, record_auto_resumed, release_stop, stopped_run_step, withhold_stop,
+    AutoResume, HeldStop, StopLook, StopStep, LEFT_STOPPED,
 };
 pub use store::{
     feature_id, Claim, Event, FrozenSettings, RoleProfile, RunLimits, RunRecord, RunStore,

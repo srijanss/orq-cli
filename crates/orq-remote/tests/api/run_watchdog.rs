@@ -7,41 +7,12 @@ use crate::support::{self, Setup};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use orq_core::store::push::NewSubscription;
-use orq_core::store::Store;
 use orq_orchestrator::RunStore;
 use orq_remote::projects::StoreProjects;
-use orq_remote::web_push::{base64url_encode, RunWatch};
+use orq_remote::web_push::RunWatch;
 use serde_json::json;
 
 const RUN: &str = "run-1";
-
-/// A push service on loopback that takes everything sent to it; its endpoint.
-fn push_service() -> String {
-    use std::io::{BufRead, BufReader, Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}/push/one", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let (mut length, mut header) = (0, String::new());
-            while reader.read_line(&mut header).unwrap_or(0) > 2 {
-                if let Some((name, value)) = header.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = value.trim().parse().unwrap_or(0);
-                    }
-                }
-                header.clear();
-            }
-            let _ = reader.read_exact(&mut vec![0u8; length]);
-            let _ = stream.write_all(
-                b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-        }
-    });
-    endpoint
-}
 
 /// A run of project `alpha` in its implement stage, one subscribed device, and the time all began.
 struct Watched {
@@ -52,19 +23,9 @@ struct Watched {
 
 impl Watched {
     fn new(label: &str) -> Watched {
-        use p256::elliptic_curve::sec1::ToEncodedPoint;
         let s = support::setup(label);
         let repo = support::git_repo_on_main(&s.scan, "alpha");
-        let device = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-        let public = device.public_key().to_encoded_point(false);
-        let subscription = NewSubscription {
-            endpoint: push_service(),
-            p256dh: base64url_encode(public.as_bytes()),
-            auth: base64url_encode(&[7u8; 16]),
-            label: "phone".into(),
-        };
-        let store = Store::open(&s.roots.database()).unwrap();
-        store.add_push_subscription(&subscription, 1).unwrap();
+        support::subscribe_device(&s.roots);
         let record = support::repo_run(&repo, RUN, "COM-01", "github", "a".repeat(40));
         support::seed_run(&s.roots.state, &record, "2026-12-01T10:00:00Z");
         let watched = Watched {
@@ -114,11 +75,7 @@ impl Watched {
 
     /// How many notifications reach the device from a look at `minute`.
     fn sent_at(&self, watch: &mut RunWatch, minute: u64) -> usize {
-        self.projects
-            .push_round_at(watch, self.at(minute))
-            .into_iter()
-            .map(|send| send.join().unwrap())
-            .sum()
+        support::reached(self.projects.push_round_at(watch, self.at(minute)))
     }
 }
 

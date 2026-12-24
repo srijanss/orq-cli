@@ -1,5 +1,6 @@
 //! `POST /api/projects/{id}/settings` with `delivery_review` turns a project's delivery review on or off; a
 //! save that leaves it out (an older page) keeps what is stored, and a project with nothing stored reviews.
+//! `resume_stopped_runs` is saved the same way, and a project with nothing stored has it off.
 
 use std::cell::RefCell;
 
@@ -111,6 +112,37 @@ fn a_save_that_leaves_the_delivery_review_out_keeps_what_is_stored() {
     let none = fake(None);
     assert_eq!(save(&roots, &none, json!({})).0, 200);
     assert_eq!((saved(&off), saved(&none)), (vec![false], vec![true]));
+}
+
+#[test]
+fn a_save_sets_resuming_stopped_runs_keeps_it_when_left_out_and_refuses_anything_else() {
+    let roots = roots("resume-stopped");
+    let stored = |on: bool| Some(json!({"resume_stopped_runs": on}));
+    let cases = [
+        (None, json!({"resume_stopped_runs": true}), Some(true)),
+        (
+            stored(true),
+            json!({"resume_stopped_runs": false}),
+            Some(false),
+        ),
+        (stored(true), json!({}), Some(true)),
+        (None, json!({}), Some(false)),
+        (stored(true), json!({"resume_stopped_runs": "no"}), None),
+    ];
+    for (stored, sent, expected) in cases {
+        let case = format!("stored {stored:?}, sent {sent}");
+        let project = fake(stored);
+        let (status, body) = save(&roots, &project, sent);
+        let wanted = if expected.is_some() { 200 } else { 400 };
+        assert_eq!(status, wanted, "{case}: {body}");
+        let saved: Vec<bool> = project
+            .saved
+            .borrow()
+            .iter()
+            .map(|settings| settings.resume_stopped_runs)
+            .collect();
+        assert_eq!(saved, expected.into_iter().collect::<Vec<_>>(), "{case}");
+    }
 }
 
 #[test]

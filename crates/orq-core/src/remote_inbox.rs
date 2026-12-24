@@ -4477,7 +4477,7 @@ fn save_project_settings(
         audit(Outcome::Refused, Some("remote actions are off"));
         return error(404, "not found");
     }
-    const KEYS: [&str; 14] = [
+    const KEYS: [&str; 15] = [
         "implementer",
         "reviewer",
         "delivery",
@@ -4489,6 +4489,7 @@ fn save_project_settings(
         "pull_target_before_runs",
         "after_merge",
         "delivery_review",
+        "resume_stopped_runs",
         "test_time_limit_minutes",
         "session_allow",
         "revision",
@@ -4695,6 +4696,18 @@ fn save_project_settings(
             return error(400, "the request body is not one this action takes");
         }
     };
+    // Resuming stopped runs is on or off the same way, and a project with nothing stored does not.
+    let resume_stopped_runs = match fields.get("resume_stopped_runs") {
+        Some(Value::Bool(on)) => *on,
+        None => provider
+            .and_then(|provider| provider.project_settings(id).ok().flatten())
+            .and_then(|current| current["resume_stopped_runs"].as_bool())
+            .unwrap_or(false),
+        Some(_) => {
+            audit(Outcome::Refused, Some("bad request body"));
+            return error(400, "the request body is not one this action takes");
+        }
+    };
     // The test time limit is kept in the project's .tdd-config.json, in seconds; left out, it is not touched.
     let test_time_limit_minutes = match fields.get("test_time_limit_minutes") {
         None => None,
@@ -4743,6 +4756,7 @@ fn save_project_settings(
         pull_target_before_runs,
         after_merge,
         delivery_review,
+        resume_stopped_runs,
     };
     // The session's commands are written first, so ones that cannot be leave orq.db, and its revision, as they
     // were; if orq.db then takes nothing, the private settings are put back to exactly the text they replaced.

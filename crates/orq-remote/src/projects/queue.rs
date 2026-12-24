@@ -19,6 +19,7 @@ use orq_features::{FeatureEntry, Ineligible};
 use orq_orchestrator::{RunPhase, RunStore};
 use serde_json::{json, Value};
 
+use super::auto_resume::{holds_stop, resuming_by_itself, stop_is_held};
 use super::{carried_on, discover, read_ledger, start_blocked, ResumeRequest, StoreProjects};
 
 // Declared here, not in projects.rs, so the commands a merge-local run's merge sets off live in their own file.
@@ -58,6 +59,8 @@ enum Settled {
     ContinuedAs(String),
     /// It failed or was blocked, for this reason.
     Failed(Option<String>),
+    /// It stopped, but orq may still resume it by itself: the entry stays as it is.
+    Held,
     /// Its MR was closed without merging: it counts as a failed run.
     MrClosed,
     /// Its runner refused to start it because a run limit was reached: the entry waits to start again.
@@ -162,17 +165,22 @@ impl StoreProjects {
             let Ok(queue) = store.queue(root) else {
                 return false;
             };
-            let wait = store
-                .project_settings(root)
-                .map_or(true, |stored| stored.settings.queue_wait_for_review);
+            let settings = store.project_settings(root).map(|stored| stored.settings);
+            let wait = settings
+                .as_ref()
+                .map_or(true, |settings| settings.queue_wait_for_review);
+            let resumes = settings.is_ok_and(|settings| settings.resume_stopped_runs);
             queue
                 .entries
                 .iter()
                 .any(|entry| match (&entry.run, entry.failed) {
-                    (Some(run), false) => !matches!(
-                        starting.settle(&store, &runs, run, None, wait),
-                        Settled::Going | Settled::InReview(_)
-                    ),
+                    (Some(run), false) => match starting.settle(&store, &runs, run, None, wait) {
+                        Settled::Going | Settled::InReview(_) => false,
+                        Settled::Failed(_) => {
+                            is_accept(&entry.action) || !stop_is_held(&runs, run, resumes)
+                        }
+                        _ => true,
+                    },
                     // A failed entry whose run recovered since is settled again at once.
                     (Some(run), true) => !matches!(
                         starting.settle(&store, &runs, run, None, wait),
@@ -247,7 +255,7 @@ impl StoreProjects {
             if entry.failed {
                 match &settled {
                     Settled::Failed(_) | Settled::MrClosed => continue,
-                    Settled::ContinuedAs(_) | Settled::LimitRefused => {}
+                    Settled::ContinuedAs(_) | Settled::LimitRefused | Settled::Held => {}
                     Settled::Going | Settled::InReview(_) | Settled::Done => store
                         .queue_started(root, &entry.feature, &run)
                         .map_err(failed)?,
@@ -271,16 +279,19 @@ impl StoreProjects {
                 );
                 run = next;
             }
+            // A failure is one for the queue only once orq has left the stop to the owner, and so is a review.
+            let stopped = matches!(settled, Settled::Failed(_) | Settled::InReview(None));
+            if stopped
+                && !is_accept(&entry.action)
+                && holds_stop(&runs, &run, settings.resume_stopped_runs)
+            {
+                in_review |=
+                    settings.queue_stop_on_failure || matches!(settled, Settled::InReview(_));
+                settled = Settled::Held;
+            }
             match settled {
-                Settled::Going
-                    if matches!(
-                        entry.action,
-                        Some(QueueAction {
-                            kind: QueueKind::Accept,
-                            ..
-                        })
-                    ) =>
-                {
+                Settled::Held => after_merge::watch(&self.roots.state, root, &run),
+                Settled::Going if is_accept(&entry.action) => {
                     after_merge::watch(&self.roots.state, root, &run);
                     accepts_going.push((run, entry.feature.clone()));
                 }
@@ -350,7 +361,8 @@ impl StoreProjects {
         }
         let queue = store.queue(root).map_err(failed)?;
         LimitWaits::of(&self.roots, git).keep_waiting(&queue);
-        // A review the queue waits for holds what is left to start: told once for each run it waits on.
+        // A review the queue waits for holds what is left to start: told once for each run it waits on, but not
+        // while orq may still resume the run by itself.
         if let Some(run) = waits_on.filter(|_| {
             queue.paused.is_none() && queue.entries.iter().any(|entry| entry.run.is_none())
         }) {
@@ -386,6 +398,10 @@ impl StoreProjects {
                         store
                             .queue_skip(root, &entry.feature, &orq_core::redact::redact(&why))
                             .map_err(failed)?;
+                        continue;
+                    }
+                    // Once the run was taken over, its Resume is no longer needed.
+                    if action.kind == QueueKind::Resume && resuming_by_itself(&runs, &action.run) {
                         continue;
                     }
                 }
@@ -1034,7 +1050,13 @@ impl StoreProjects {
                     answer: action.answer.as_deref(),
                 };
                 carried_on(
-                    launcher.resume_with(&project.path, &action.run, &request),
+                    self.resume_for_owner(
+                        &**launcher,
+                        &store,
+                        &project.path,
+                        &action.run,
+                        &request,
+                    ),
                     &project.path,
                 )
             }
@@ -2417,6 +2439,11 @@ pub fn entry_label(entry: &QueuedFeature) -> String {
         || format!("Start {}", started_features(entry).join(" + ")),
         action_label,
     )
+}
+
+/// Whether a queue entry's `action` is a queued Accept.
+fn is_accept(action: &Option<QueueAction>) -> bool {
+    matches!(action, Some(action) if action.kind == QueueKind::Accept)
 }
 
 /// `Resume <run>` or `Accept <run>`.
