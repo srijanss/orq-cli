@@ -1081,9 +1081,36 @@ fn end_started(leader: u32, mark: &str) {
     }
 }
 
-/// A discovered process, by a pidfd: it never comes to mean another process that gets the same pid.
+/// A discovered process. A pidfd never comes to mean another process that gets the same pid. Where
+/// none can be had (a kernel or filter without pidfds, no descriptor) the pid is all there is, with
+/// the window other Unix systems have.
 #[cfg(target_os = "linux")]
-type Held = std::os::fd::OwnedFd;
+enum Held {
+    Pidfd(std::os::fd::OwnedFd),
+    Pid(libc::pid_t),
+}
+
+/// No more pidfds than this are held, so ending a session cannot use up orq's descriptors.
+#[cfg(target_os = "linux")]
+const MAX_PIDFDS: usize = 256;
+
+/// A handle on `pid`, or nothing when it is gone.
+#[cfg(target_os = "linux")]
+fn open_handle(pid: libc::pid_t, already_held: usize) -> Option<Held> {
+    use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+    if already_held < MAX_PIDFDS {
+        // SAFETY: plain system call.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        if fd >= 0 {
+            // SAFETY: the call returned a new descriptor that nothing else owns.
+            return Some(Held::Pidfd(unsafe { OwnedFd::from_raw_fd(fd as RawFd) }));
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return None;
+        }
+    }
+    Some(Held::Pid(pid))
+}
 
 /// Takes a handle on `pid` if it is still the session's: the process that was listed may be gone and
 /// its pid reused, so membership is checked again once the handle is open.
@@ -1095,14 +1122,7 @@ fn hold(
     held: &[Held],
     mark: &str,
 ) -> Option<Held> {
-    use std::os::fd::{FromRawFd, RawFd};
-    // SAFETY: plain system call.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    if fd < 0 {
-        return None;
-    }
-    // SAFETY: the call returned a new descriptor that nothing else owns.
-    let process = unsafe { Held::from_raw_fd(fd as RawFd) };
+    let process = open_handle(pid, held.len())?;
     // A held parent's pid may have been reused since. It was still the parent's when the candidate's
     // parent was read if the parent has not been reaped even now, which signal 0 tells.
     let held_parent = |parent: libc::pid_t| {
@@ -1119,17 +1139,20 @@ fn hold(
 fn signal(process: &Held, signal: libc::c_int) -> bool {
     use std::os::fd::AsRawFd;
     let no_info = std::ptr::null::<libc::siginfo_t>();
-    // SAFETY: the descriptor is open, and a null siginfo asks for the one `kill` would send.
-    let sent = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            process.as_raw_fd(),
-            signal,
-            no_info,
-            0,
-        )
-    };
-    sent == 0
+    match process {
+        // SAFETY: the descriptor is open, and a null siginfo asks for the one `kill` would send.
+        Held::Pidfd(fd) => unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd.as_raw_fd(),
+                signal,
+                no_info,
+                0,
+            ) == 0
+        },
+        // SAFETY: plain system call.
+        Held::Pid(pid) => unsafe { libc::kill(*pid, signal) == 0 },
+    }
 }
 
 #[cfg(target_os = "linux")]
