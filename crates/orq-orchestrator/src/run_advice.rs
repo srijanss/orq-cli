@@ -958,7 +958,8 @@ fn prompt(
          {resume}\
          - \"{DISCARD}\": only when the work is not worth keeping. Say in \"why\" what would be lost.\n\
          - \"{NEEDS_SHELL}\": a person has to look or act where the run cannot. When you are unsure, say so \
-         and recommend this, with what to check there.\n\n\
+         and recommend this, with what to check there. Say in \"why\" what to check and where, with the exact \
+         command or page when there is one, even when that makes it longer.\n\n\
          Never suggest accepting a finding about lost or corrupted data, a leaked secret, access for the \
          wrong person or money moved wrongly, unless the code shows that its claim is wrong, or that the \
          change neither causes the problem nor makes it worse.\n\
