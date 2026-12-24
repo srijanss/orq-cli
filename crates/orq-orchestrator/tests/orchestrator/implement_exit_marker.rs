@@ -777,6 +777,32 @@ fn a_session_past_the_limit_is_ended_with_its_children_and_keeps_its_work() {
     assert_eq!(fs::read_to_string(&work).unwrap(), "half\n");
 }
 
+/// Tools start commands in groups of their own, and a daemon also loses its parent.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_past_the_limit_is_ended_with_processes_that_left_its_group() {
+    let (store, root) = setup("limit-detached");
+    let marker = root.join("worktree/done.marker");
+    let child = root.join("worktree/child");
+    let daemon = root.join("worktree/daemon");
+    let args = args(&format!(
+        "setsid sleep 30 & echo $! > {}; (setsid sleep 30 & echo $! > {}); wait",
+        child.display(),
+        daemon.display()
+    ));
+
+    orq_orchestrator::run_implement_stage_within(
+        &store,
+        "run-1",
+        &session(&root, &args, &marker),
+        Duration::from_secs(1),
+    )
+    .unwrap_err();
+
+    assert!(killed_soon(&child), "its child in another group still runs");
+    assert!(killed_soon(&daemon), "its daemon still runs");
+}
+
 /// A sleeping machine shows as one long gap between two looks at the session.
 #[test]
 fn time_the_machine_slept_does_not_count_towards_the_limit() {

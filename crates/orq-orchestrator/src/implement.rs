@@ -162,6 +162,9 @@ fn run_session(
         }
     }
     command.envs(session.env.iter().map(|(name, value)| (name, value)));
+    // Unique to this start, so ending one session never reaches another's processes.
+    let mark = next_event_id(run_id);
+    command.env(SESSION_MARK, &mark);
     // A session on the terminal writes nothing to its log, so orq writes there how it started and ended.
     let mut terminal_log = None;
     let mut progress_log = None;
@@ -231,7 +234,7 @@ fn run_session(
                 );
             }
             let limit = (!session.terminal).then_some(limit);
-            let end = wait_for_session(child, session.exit_marker, limit);
+            let end = wait_for_session(child, session.exit_marker, limit, &mark);
             // The rest of the output is written before the log is read, and nothing after the stage ends.
             if let Some(progress) = progress {
                 progress.finish();
@@ -1002,6 +1005,7 @@ fn wait_for_session(
     child: crate::child_groups::TrackedChild,
     marker: Option<&Path>,
     limit: Option<Duration>,
+    mark: &str,
 ) -> std::io::Result<SessionEnd> {
     let mut seen: Option<std::time::Instant> = None;
     let mut working = WorkingTime::since(Instant::now());
@@ -1028,12 +1032,82 @@ fn wait_for_session(
                 return Ok(SessionEnd::Closed);
             }
         } else if limit.is_some_and(|limit| worked >= limit) {
+            #[cfg(unix)]
+            end_started(child.id(), mark);
             end_group(child.id());
             let _ = child.reap();
             return Ok(SessionEnd::TimedOut);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// Names, in a session's environment, the processes it started.
+const SESSION_MARK: &str = "ORQ_SESSION_MARK";
+
+/// Ends the processes a session started, those outside its own group too: a tool's command runs in
+/// a group of its own, and a daemon has no parent left to be found by. Each is stopped as it is
+/// found, so none starts another unseen, then all are killed. The leader must not have been reaped.
+#[cfg(unix)]
+fn end_started(leader: u32, mark: &str) {
+    let leader = leader as libc::pid_t;
+    let mut found: Vec<libc::pid_t> = Vec::new();
+    // SAFETY: the session leads a group of its own, so its pid names that group.
+    unsafe { libc::killpg(leader, libc::SIGSTOP) };
+    loop {
+        let new: Vec<libc::pid_t> = started_processes(leader, &found, mark)
+            .into_iter()
+            .filter(|pid| !found.contains(pid))
+            .collect();
+        if new.is_empty() {
+            break;
+        }
+        for &pid in &new {
+            // SAFETY: plain system call.
+            unsafe { libc::kill(pid, libc::SIGSTOP) };
+        }
+        found.extend(new);
+    }
+    for pid in found {
+        // SAFETY: plain system call.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+/// The children of `leader` and of those already `found`, and on Linux every process that carries
+/// the session's mark.
+#[cfg(unix)]
+fn started_processes(leader: libc::pid_t, found: &[libc::pid_t], mark: &str) -> Vec<libc::pid_t> {
+    let listed = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid="])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    let processes = listed.lines().filter_map(|line| {
+        let mut ids = line
+            .split_whitespace()
+            .map(str::parse::<libc::pid_t>)
+            .map_while(Result::ok);
+        Some((ids.next()?, ids.next()?))
+    });
+    #[cfg(target_os = "linux")]
+    let entry = format!("{SESSION_MARK}={mark}");
+    #[cfg(target_os = "linux")]
+    let marked = |pid: libc::pid_t| {
+        fs::read(format!("/proc/{pid}/environ"))
+            .is_ok_and(|all| all.split(|byte| *byte == 0).any(|v| v == entry.as_bytes()))
+    };
+    #[cfg(not(target_os = "linux"))]
+    let marked = {
+        let _ = mark;
+        |_: libc::pid_t| false
+    };
+    processes
+        .filter(|&(pid, parent)| {
+            pid != leader && (parent == leader || found.contains(&parent) || marked(pid))
+        })
+        .map(|(pid, _)| pid)
+        .collect()
 }
 
 /// Ends every process still in the session's own group, so none outlives the stage.
