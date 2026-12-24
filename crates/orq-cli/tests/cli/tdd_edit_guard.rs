@@ -254,6 +254,7 @@ fn a_test_target_of_a_file_and_a_test_name_is_the_file() {
         (TEST_FILE, "::test_new_files"),
         ("manifest_uploader/tests.py", "::TestNewFiles"),
         ("tests.py", "::TestNewFiles::test_one"),
+        ("tests.py", "::test_one[hello world]"),
     ] {
         let test = format!("{file}{name}");
         for phase in ["red", "implement"] {

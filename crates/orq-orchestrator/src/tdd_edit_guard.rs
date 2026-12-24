@@ -111,11 +111,15 @@ pub fn decide_edit(worktree: &Path, input: impl std::io::Read) -> EditDecision {
 /// The file of a test target that names a test in one (`path::Class::test`, as Python runs do),
 /// else the target as it is: a `module::test` name and a runner's selector among them.
 fn test_file_of(test: &str) -> &str {
-    let selector = test.starts_with('-') || test.chars().any(char::is_whitespace);
+    let spaced = |text: &str| text.chars().any(char::is_whitespace);
     match test.split_once("::") {
-        // A module's name has neither a folder nor an extension.
-        Some((file, _))
-            if !selector && (file.contains('/') || Path::new(file).extension().is_some()) =>
+        // A module's name has neither a folder nor an extension. A space after the name is a
+        // runner's option, unless it is in the name's `[parameters]`.
+        Some((file, name))
+            if !test.starts_with('-')
+                && !spaced(file)
+                && !spaced(name.split('[').next().unwrap_or(name))
+                && (file.contains('/') || Path::new(file).extension().is_some()) =>
         {
             file
         }
