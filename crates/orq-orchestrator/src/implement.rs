@@ -1052,6 +1052,9 @@ const SESSION_MARK: &str = "ORQ_SESSION_MARK";
 /// Not every process can be found. A detached one that started with a clean environment does not
 /// carry the session's mark, and on macOS (no mark is read there) no reparented one is found. Such a
 /// process keeps running, and can still write to the worktree after the session has ended.
+///
+/// On Linux a process outside the session's group is also left running when no pidfd can be opened
+/// for it (no kernel support, a syscall filter, or no free descriptors): it is not signalled by pid.
 #[cfg(unix)]
 fn end_started(leader: u32, mark: &str) {
     let leader = leader as libc::pid_t;
