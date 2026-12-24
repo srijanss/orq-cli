@@ -345,9 +345,20 @@ pub fn features_no_later_run_took(
     run_id: &str,
     features: &[String],
 ) -> Result<Vec<String>, String> {
+    features_no_later_run_took_since(store, run_id, run_id, features)
+}
+
+/// [`features_no_later_run_took`], counting as later each run started since `since`, `run_id` or a
+/// run it resumed: what another run took between those two is not `run_id`'s either.
+pub(crate) fn features_no_later_run_took_since(
+    store: &RunStore,
+    run_id: &str,
+    since: &str,
+    features: &[String],
+) -> Result<Vec<String>, String> {
     let record = store.load(run_id).map_err(|e| e.to_string())?;
     let started = store
-        .events(run_id)
+        .events(since)
         .map_err(|e| e.to_string())?
         .first()
         .map(|e| e.occurred_at.clone());

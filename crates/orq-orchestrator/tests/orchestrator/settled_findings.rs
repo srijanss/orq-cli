@@ -70,3 +70,39 @@ fn a_reopened_feature_is_settled_only_when_its_finding_is_read_as_no_longer_open
         );
     }
 }
+
+/// Run-1 reopens `leak` and run-2 resumes it; run-3, of `leak` itself, started before or between them.
+#[test]
+fn a_reopened_feature_another_run_took_since_it_was_reopened_is_not_settled() {
+    let cases = [
+        ("taken-before-the-reopening", "09", vec!["leak".to_string()]),
+        ("taken-before-the-resume", "11", Vec::new()),
+    ];
+    for (tag, hour, expected) in cases {
+        let root = scratch("orq-settled-taken", tag);
+        let (_, worktree, _) = repo_and_worktree(&root);
+        fs::write(worktree.join(".tdd-review-findings.json"), "{}").unwrap();
+        let store = RunStore::new(&root.join("state"));
+        let at = |id: &str, feature: &str, hour: &str, kind: &str, payload| {
+            let record = orq_orchestrator::RunRecord {
+                run_id: id.to_string(),
+                ..run_record(feature, &worktree)
+            };
+            let mut event = event(&record, kind, payload);
+            event.occurred_at = format!("2026-11-02T{hour}:00:00Z");
+            store.create(&record).unwrap();
+            store.append_event(&event).unwrap();
+        };
+        let reopened = serde_json::json!({"feature": "leak", "finding": "leak", "round": 2});
+        at("run-1", "COM-02", "10", "ledger.finding_reopened", reopened);
+        at("run-3", "leak", hour, "run.launched", serde_json::json!({}));
+        let carried = serde_json::json!({ "from": "run-1" });
+        at("run-2", "COM-02", "12", "run.sessions_carried", carried);
+
+        assert_eq!(
+            settled_reopened_features(&store, "run-2"),
+            expected,
+            "{tag}"
+        );
+    }
+}
