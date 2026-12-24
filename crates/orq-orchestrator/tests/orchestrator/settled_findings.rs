@@ -71,6 +71,28 @@ fn a_reopened_feature_is_settled_only_when_its_finding_is_read_as_no_longer_open
     }
 }
 
+/// Once a delivery has completed it, a pending `leak` is someone else's doing, until reopened again.
+#[test]
+fn a_reopened_feature_already_completed_is_not_settled_until_reopened_again() {
+    let root = scratch("orq-settled-findings", "completed");
+    let (_, worktree, _) = repo_and_worktree(&root);
+    fs::write(worktree.join(".tdd-review-findings.json"), "{}").unwrap();
+    let store = RunStore::new(&root.join("state"));
+    let record = run_record("COM-02", &worktree);
+    store.start_run(&record).unwrap();
+    let append = |kind: &str, payload| store.append_event(&event(&record, kind, payload)).unwrap();
+    let reopened = serde_json::json!({"feature": "leak", "finding": "leak", "round": 2});
+    append("ledger.finding_reopened", reopened.clone());
+    append(
+        "ledger.completed_by_run",
+        serde_json::json!({"features": ["leak"]}),
+    );
+    assert!(settled_reopened_features(&store, "run-1").is_empty());
+
+    append("ledger.finding_reopened", reopened);
+    assert_eq!(settled_reopened_features(&store, "run-1"), ["leak"]);
+}
+
 /// Run-1 reopens `leak` and run-2 resumes it; run-3, of `leak` itself, started before or between them.
 #[test]
 fn a_reopened_feature_another_run_took_since_it_was_reopened_is_not_settled() {

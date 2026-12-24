@@ -44,26 +44,30 @@ pub fn record_settled_findings(store: &RunStore, record: &RunRecord) {
     }
 }
 
+fn features_of(payload: &serde_json::Value) -> Vec<String> {
+    payload["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(str::to_string))
+        .collect()
+}
+
 fn read_settled(store: &RunStore, run_id: &str) -> Result<Vec<String>, String> {
     let text = |err: StoreError| format!("{err:?}");
     let record = store.load(run_id).map_err(text)?;
-    if !record.worktree.is_dir() {
-        let events = store.events(run_id).map_err(text)?;
-        let last = events.iter().rev().find(|e| e.kind == SETTLED);
-        return Ok(last
-            .and_then(|e| e.payload["features"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|name| name.as_str().map(str::to_string))
-            .collect());
-    }
     let mut runs = crate::discard::resumed_from(store, run_id).map_err(text)?;
     // Oldest first, so each entry keeps the last run that reopened it.
     runs.reverse();
     runs.push(run_id.to_string());
     let mut reopened: BTreeMap<(String, String), String> = BTreeMap::new();
+    // Completed by a delivery and not reopened since: not this run's to complete again.
+    let mut completed: HashSet<String> = HashSet::new();
     for run in &runs {
         for event in store.events(run).map_err(text)? {
+            if event.kind == "ledger.completed_by_run" {
+                completed.extend(features_of(&event.payload));
+            }
             if event.kind != REOPENED {
                 continue;
             }
@@ -73,9 +77,18 @@ fn read_settled(store: &RunStore, run_id: &str) -> Result<Vec<String>, String> {
             ) else {
                 continue;
             };
+            completed.remove(feature);
             reopened.insert((feature.to_string(), finding.to_string()), run.clone());
         }
     }
+    if !record.worktree.is_dir() {
+        let events = store.events(run_id).map_err(text)?;
+        let last = events.iter().rev().find(|e| e.kind == SETTLED);
+        let mut settled: Vec<String> = last.map_or_else(Vec::new, |e| features_of(&e.payload));
+        settled.retain(|feature| !completed.contains(feature));
+        return Ok(settled);
+    }
+    reopened.retain(|(feature, _), _| !completed.contains(feature));
     if reopened.is_empty() {
         return Ok(Vec::new());
     }
