@@ -1439,15 +1439,21 @@ fn the_text_of_a_deleted_file_is_in_nothing_the_reviewers_are_given() {
     let old = git(&w.worktree, &["show", &format!("{}:a.txt", w.base)]);
     let removed = format!("\n-{}", old.lines().next().unwrap());
 
-    reviewed_detail(&w, &mut fix_now_review(FakeReviewer::answering(vec![])));
+    let mut first = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+    assert!(matches!(land(&w, &mut first), Landing::Merged { .. }));
+    let own = w
+        .store
+        .read_run_file("run-1", "delivery-review.diff", 1 << 20);
+    let own = String::from_utf8(own.unwrap().unwrap()).unwrap();
+    carried_on(&w);
+    commit_file(&w.worktree, "again.txt", "again\n", "the second round");
+    let mut agents = fix_now_review(FakeReviewer::answering(vec![]));
+    run_delivery_review(&w.store, "run-2", &request(), &mut agents).unwrap();
 
-    let given = |file: &str| {
-        let diff = w.store.read_run_file("run-1", file, 1 << 20).unwrap();
-        String::from_utf8(diff.unwrap_or_default()).unwrap()
-    };
-    assert!(given("delivery-review.diff").contains("a.txt"));
-    for file in ["delivery-review.diff", "delivery-review-before.diff"] {
-        assert!(!given(file).contains(&removed), "{file}: {}", given(file));
+    for diff in [own, changes_before(&w, "run-2")] {
+        let header = "diff --git a/a.txt b/a.txt\ndeleted file";
+        assert!(diff.contains(header), "{diff}");
+        assert!(!diff.contains(&removed), "{diff}");
     }
 }
 
