@@ -606,46 +606,51 @@ pub(crate) fn diff_between(dir: &Path, base_sha: &str, head_sha: &str) -> Result
     )
 }
 
-/// The run file with the changes since before the run's first round, for the reviewer to see that code.
+/// The run file with what earlier rounds of the run's work changed that its diff does not show, as it is
+/// already in the target branch.
 const BEFORE_FILE: &str = "delivery-review-before.diff";
 
 /// The prompt section on how to see the code from before the first round of `record`'s work: that of
-/// `diff`'s base, or an older one when an earlier round is already in the target branch.
+/// `diff`'s base, without what earlier rounds already merged brought into it.
 fn code_before_the_run(
     store: &RunStore,
     record: &RunRecord,
     diff: &FinalDiff,
 ) -> Result<String, StoreError> {
     let (rounds, unread) = readable_runs_before(store, &record.run_id);
-    let merged = rounds
-        .iter()
-        .rev()
-        .find_map(|(run, events)| merged_from(store, record, diff, run, events));
-    let before = merged.as_deref().unwrap_or(&diff.base_sha);
-    let mut said = match diff_between(&record.worktree, before, &diff.head_sha) {
-        Ok(changes) => {
-            let file = store.write_run_file(&record.run_id, BEFORE_FILE, changes.as_bytes())?;
-            format!(
-                "Before the run means before the first round of its work: commit {before}. The diff from \
-                 there to the run's head is in {}. Its removed lines, and the code it does not touch, are \
-                 the code from before the run. It leaves out the text of deleted files: you cannot tell \
-                 whether a problem was already there when only that text would show it.\n",
-                file.display()
-            )
+    let mut unknown = unread.is_some();
+    // Each round's own changes, the first round's first: what others merged in between is not among them.
+    let mut merged = String::new();
+    let mut first_base = None;
+    for (run, events) in rounds.iter().rev() {
+        let Some((base, head)) = merged_commits(store, record, diff, run, events) else {
+            continue;
+        };
+        match diff_between(&record.worktree, &base, &head) {
+            Ok(changes) => {
+                first_base.get_or_insert_with(|| base.clone());
+                merged.push_str(&format!("# An earlier round: {base}..{head}\n\n{changes}\n"));
+            }
+            Err(_) => unknown = true,
         }
-        Err(_) => {
-            "The code from before the run could not be read. Where the diff does not show it, you \
-                   cannot tell whether a problem was already there.\n"
-                .to_string()
-        }
-    };
-    if merged.is_some() {
-        said.push_str(
-            "An earlier round of this work is already merged. What it brought in is not old: it counts \
-             as caused by the run. That diff may also hold changes that others merged since.\n",
-        );
     }
-    if unread.is_some() {
+    let mut said = format!(
+        "Before the run means before the first round of its work. The removed lines of the diff below, and \
+         the code it does not touch, are the code at commit {}, which the diff starts at. The diff leaves \
+         out the text of deleted files: you cannot tell whether a problem was already there when only that \
+         text would show it.\n",
+        diff.base_sha
+    );
+    if let Some(first_base) = first_base {
+        let file = store.write_run_file(&record.run_id, BEFORE_FILE, merged.as_bytes())?;
+        said.push_str(&format!(
+            "That commit already holds what earlier rounds of this work changed, the first of them from \
+             commit {first_base}: {} has the changes of each of them. What they brought in is not old: it counts as caused by the run. What others changed \
+             there is not the run's.\n",
+            file.display()
+        ));
+    }
+    if unknown {
         said.push_str(
             "An earlier round could not be read, so a problem that it brought in may look as if it was \
              already there: say that you cannot tell where this matters.\n",
@@ -654,24 +659,26 @@ fn code_before_the_run(
     Ok(format!("\n# The code from before the run\n\n{said}"))
 }
 
-/// The commit the earlier round `run` started from, when what it delivered is already in the target
-/// branch `diff` starts at.
-fn merged_from(
+/// The commits that the changes of the earlier round `run` are between, when they are already in the
+/// target branch `diff` starts at.
+fn merged_commits(
     store: &RunStore,
     record: &RunRecord,
     diff: &FinalDiff,
     run: &str,
     events: &[Event],
-) -> Option<String> {
-    let sha = |said: &Value, key: &str| said[key].as_str().map(str::to_string);
+) -> Option<(String, String)> {
+    let commits = |said: &Value| {
+        let sha = |key: &str| said[key].as_str().map(str::to_string);
+        sha("base_sha").zip(sha("head_sha"))
+    };
     if let Some(merge) = events.iter().find(|e| e.kind == "merge.completed") {
-        return sha(&merge.payload, "base_sha");
+        return commits(&merge.payload);
     }
-    let reviewed = stored_delivery_review(store, run).ok()??;
-    let head = sha(&reviewed, "head_sha")?;
+    let (base, head) = commits(&stored_delivery_review(store, run).ok()??)?;
     let in_target = ["merge-base", "--is-ancestor", &head, &diff.base_sha];
     git_said(&record.worktree, &in_target).ok()?;
-    sha(&reviewed, "base_sha")
+    Some((base, head))
 }
 
 /// The stages of the sessions that change a run's code after its in-run review.

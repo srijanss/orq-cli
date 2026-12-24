@@ -14,7 +14,7 @@ use orq_orchestrator::{
 };
 use serde_json::{json, Value};
 
-use crate::support::{append_event, git, repo_world, RepoWorld as World};
+use crate::support::{append_event, commit_file, git, repo_world, RepoWorld as World};
 
 /// A repository on `main` with a linked worktree on `fix--COM-02` holding one commit of its own.
 fn world(tag: &str) -> World {
@@ -1300,6 +1300,26 @@ fn before_the_run_is_before_its_first_round_also_when_that_round_is_merged() {
     let diff = w.store.read_run_file("run-2", file, 1 << 20).unwrap();
     let diff = String::from_utf8(diff.unwrap()).unwrap();
     assert!(diff.contains("+mine"), "the merged round's change: {diff}");
+}
+
+#[test]
+fn what_others_merged_after_an_earlier_round_is_not_given_as_that_rounds() {
+    let w = world("others-merged");
+    let mut first = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+    assert!(matches!(land(&w, &mut first), Landing::Merged { .. }));
+    commit_file(&w.repo, "other.txt", "other\n", "someone else");
+    git(&w.worktree, &["merge", "-q", "--ff-only", "main"]);
+    carried_on(&w);
+    commit_file(&w.worktree, "again.txt", "again\n", "the second round");
+    let mut agents = fix_now_review(FakeReviewer::answering(vec![]));
+
+    run_delivery_review(&w.store, "run-2", &request(), &mut agents).unwrap();
+
+    let file = "delivery-review-before.diff";
+    let diff = w.store.read_run_file("run-2", file, 1 << 20).unwrap();
+    let diff = String::from_utf8(diff.unwrap()).unwrap();
+    assert!(diff.contains("+mine"), "the merged round's change: {diff}");
+    assert!(!diff.contains("other.txt"), "someone else's change: {diff}");
 }
 
 #[test]
