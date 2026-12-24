@@ -701,20 +701,34 @@ fn hunk_header(line: &str) -> (&str, (usize, usize)) {
     }
 }
 
-/// The prompt section on how to see the code from before the first round of `record`'s work: that of
-/// `diff`'s base, without what earlier rounds already merged brought into it.
-fn code_before_the_run(
+/// What the earlier rounds of a run's work changed that the run's own diff does not show.
+pub(crate) struct EarlierChanges {
+    /// Each round's own changes, redacted, the first round's first: what others merged in between is not
+    /// among them. A round that may not have been merged is labelled so.
+    pub(crate) text: String,
+    /// The commit the first merged one of them starts at.
+    first_merged: Option<String>,
+    /// Whether one of them is labelled as maybe not merged.
+    unsure: bool,
+    /// Whether a round could not be read.
+    pub(crate) unknown: bool,
+}
+
+/// The [`EarlierChanges`] of the rounds before `run_id`, whose own diff is between `base_sha` and `head_sha`,
+/// read from the checkout `dir`.
+pub(crate) fn earlier_changes(
     store: &RunStore,
-    record: &RunRecord,
-    diff: &FinalDiff,
-) -> Result<String, StoreError> {
-    let (rounds, unread) = readable_runs_before(store, &record.run_id);
+    run_id: &str,
+    dir: &Path,
+    (base_sha, head_sha): (&str, &str),
+) -> EarlierChanges {
+    let (rounds, unread) = readable_runs_before(store, run_id);
     let mut unknown = unread.is_some();
-    // Each round's own changes, the first round's first: what others merged in between is not among them.
-    let mut earlier = String::new();
+    let mut text = String::new();
     let (mut first_merged, mut unsure) = (None, false);
     for (run, events) in rounds.iter().rev() {
-        let (base, head, merged) = match commits_not_shown(store, record, diff, run, events) {
+        let not_shown = commits_not_shown(store, dir, (base_sha, head_sha), run, events);
+        let (base, head, merged) = match not_shown {
             Ok(Some(round)) => round,
             Ok(None) => continue,
             Err(_) => {
@@ -722,7 +736,7 @@ fn code_before_the_run(
                 continue;
             }
         };
-        match changes_still_there(&record.worktree, &base, &head, &diff.head_sha) {
+        match changes_still_there(dir, &base, &head, head_sha) {
             Ok(changes) => {
                 let label = if merged {
                     first_merged.get_or_insert_with(|| base.clone());
@@ -731,13 +745,39 @@ fn code_before_the_run(
                     unsure = true;
                     UNSURE
                 };
-                earlier.push_str(&format!(
+                text.push_str(&format!(
                     "# An earlier round{label}: {base}..{head}\n\n{changes}\n"
                 ));
             }
             Err(_) => unknown = true,
         }
     }
+    EarlierChanges {
+        text: orq_core::redact::redact(&text),
+        first_merged,
+        unsure,
+        unknown,
+    }
+}
+
+/// The prompt section on how to see the code from before the first round of `record`'s work: that of
+/// `diff`'s base, without what earlier rounds already merged brought into it.
+fn code_before_the_run(
+    store: &RunStore,
+    record: &RunRecord,
+    diff: &FinalDiff,
+) -> Result<String, StoreError> {
+    let EarlierChanges {
+        text: earlier,
+        first_merged,
+        unsure,
+        unknown,
+    } = earlier_changes(
+        store,
+        &record.run_id,
+        &record.worktree,
+        (&diff.base_sha, &diff.head_sha),
+    );
     let mut said = format!(
         "Before the run means before the first round of its work. The removed lines of the diff below, and \
          the code it does not touch, are the code at commit {}, which the diff starts at. The diff leaves \
@@ -746,7 +786,6 @@ fn code_before_the_run(
         diff.base_sha
     );
     if !earlier.is_empty() {
-        let earlier = orq_core::redact::redact(&earlier);
         let file = store.write_run_file(&record.run_id, BEFORE_FILE, earlier.as_bytes())?;
         said.push_str(&format!(
             "{} has the changes of each earlier round of this work that the diff below does not show. It \
@@ -790,11 +829,11 @@ fn code_before_the_run(
 const UNSURE: &str = " (may not have been merged, or only in part)";
 
 /// The commits that the changes of the earlier round `run` are between, and whether they are merged for sure,
-/// unless `diff` shows them: none for a round that delivered nothing.
+/// unless the diff from `base_sha` to `head_sha` shows them: none for a round that delivered nothing.
 fn commits_not_shown(
     store: &RunStore,
-    record: &RunRecord,
-    diff: &FinalDiff,
+    dir: &Path,
+    (base_sha, head_sha): (&str, &str),
     run: &str,
     events: &[Event],
 ) -> Result<Option<(String, String, bool)>, StoreError> {
@@ -809,16 +848,11 @@ fn commits_not_shown(
             .as_ref()
             .and_then(commits),
     };
-    let holds = |tip: &str, head: &str| {
-        git_said(
-            &record.worktree,
-            &["merge-base", "--is-ancestor", head, tip],
-        )
-        .is_ok()
-    };
+    let holds =
+        |tip: &str, head: &str| git_said(dir, &["merge-base", "--is-ancestor", head, tip]).is_ok();
     Ok(delivered.and_then(|(base, head)| {
-        let in_base = holds(&diff.base_sha, &head);
-        let shown = !in_base && holds(&diff.head_sha, &head);
+        let in_base = holds(base_sha, &head);
+        let shown = !in_base && holds(head_sha, &head);
         (!shown).then_some((base, head, in_base || merge.is_some()))
     }))
 }

@@ -75,7 +75,7 @@ pub(crate) fn earlier_send_backs(store: &RunStore, run_id: &str, limit: usize) -
     // For each send back, the latest first: what is given of it, and its review's findings.
     let mut rounds: Vec<(Value, Vec<Value>)> = Vec::new();
     for (run, event) in sent {
-        let note = shortened(event.payload["note"].as_str().unwrap_or(""), note_limit);
+        let note = redacted_and_cut(event.payload["note"].as_str().unwrap_or(""), note_limit);
         left = left.saturating_sub(note.len());
         let mut given = if event.payload["by"] == BY_ORQ {
             json!({ "made_by": "orq", "orq_note": note })
@@ -143,8 +143,9 @@ fn earlier_findings(stored: &Value, chosen: &Value) -> Vec<Value> {
         .flatten()
         .enumerate()
         .map(|(at, finding)| {
-            let text =
-                |key: &str| shortened(finding[key].as_str().unwrap_or(""), EARLIER_TEXT_LIMIT);
+            let text = |key: &str| {
+                redacted_and_cut(finding[key].as_str().unwrap_or(""), EARLIER_TEXT_LIMIT)
+            };
             json!({
                 "sent_back": chosen.contains(&json!(at)),
                 "action": text("action"),
@@ -159,7 +160,7 @@ fn earlier_findings(stored: &Value, chosen: &Value) -> Vec<Value> {
 }
 
 /// `text` with its secrets hidden, cut and marked as cut when it is longer than `limit`.
-fn shortened(text: &str, limit: usize) -> String {
+pub(crate) fn redacted_and_cut(text: &str, limit: usize) -> String {
     // Redacted before it is cut: half a secret is not known as one.
     let text = redact(text.trim());
     if text.len() <= limit {
