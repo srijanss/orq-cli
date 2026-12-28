@@ -136,11 +136,9 @@ fn claude_output(out: ChildStdout) -> Printed {
         let status = failed["api_error_status"].as_u64();
         let status = status.map_or(String::new(), |status| format!("status {status} "));
         let text = failed["result"].as_str();
-        // A session that ended without a result says why in its errors, where a tool's can be too.
-        let errors = failed["errors"].as_array().into_iter().flatten();
-        let mut errors = errors.filter_map(Value::as_str);
-        let lost_access = lost_access(&(status + text.unwrap_or_default()))
-            .or_else(|| errors.find_map(lost_access_in_output));
+        // Its `errors` never decide this, as a tool's can be among them: a limit that claude reports
+        // only there, without a status, is an ordinary failure and does not use the backup.
+        let lost_access = lost_access(&(status + text.unwrap_or_default()));
         if lost_access.is_some() || text.is_none() {
             return Printed::Failed(ReviewFailure {
                 why: "failed".to_string(),

@@ -122,6 +122,7 @@ fn a_reviewer_that_lost_its_access_is_told_apart_from_one_that_failed() {
             "{\"error\":{\"code\":429,\"message\":\"slow down\"}}",
             Some(RateLimit),
         ),
+        ("429 rate limit exceeded", Some(RateLimit)),
         ("rate_limit_exceeded", Some(RateLimit)),
         ("402 Payment Required", Some(Billing)),
         ("Your credit balance is too low", Some(Billing)),
@@ -169,14 +170,18 @@ fn a_reviewer_that_lost_its_access_is_told_apart_from_one_that_failed() {
             };
             assert_eq!(found, lost, "{said}, way {way}");
         }
-        // Claude names the errors of a session that ended without a result apart, and that is no answer.
-        let ended = json!({"type": "result", "is_error": true, "errors": [said]});
-        let ended = printed(&ended.to_string());
-        let mut claude = json_session("claude", &format!("lost-errors-{at}"), &ended);
-        let failed = claude.review("the prompt").err();
-        let failed = failed.unwrap_or_else(|| panic!("{said}: it was taken as an answer"));
-        assert_eq!(failed.lost_access, lost, "{said}, errors");
-        assert!(!failed.why.contains(said), "{failed}");
+        // Claude lists the errors of a session that ended without a result, a tool's among them: that is
+        // no answer, and only the status of its API request says that the access was lost.
+        for (status, lost) in [(None, None), (Some(429), Some(RateLimit))] {
+            let ended = json!({"type": "result", "is_error": true, "errors": [said],
+                "api_error_status": status});
+            let ended = printed(&ended.to_string());
+            let mut claude = json_session("claude", &format!("lost-errors-{at}"), &ended);
+            let failed = claude.review("the prompt").err();
+            let failed = failed.unwrap_or_else(|| panic!("{said}: it was taken as an answer"));
+            assert_eq!(failed.lost_access, lost, "{said}, status {status:?}");
+            assert!(!failed.why.contains(said), "{failed}");
+        }
     }
 }
 
