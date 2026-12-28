@@ -9,7 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -285,8 +285,15 @@ impl AgyLock {
         // What runs in the lock has the same pipes, and can keep them open after systemd-run has ended.
         let read_until = Instant::now() + stop_wait();
         let whole = |printed: Option<Receiver<io::Result<Vec<u8>>>>| {
-            let left = read_until.saturating_duration_since(Instant::now());
-            let bytes = printed?.recv_timeout(left).ok()?.ok()?;
+            let printed = printed?;
+            let bytes = loop {
+                match printed.recv_timeout(Duration::from_millis(50)) {
+                    Ok(bytes) => break bytes.ok()?,
+                    Err(RecvTimeoutError::Timeout)
+                        if !too_much() && Instant::now() < read_until => {}
+                    Err(_) => return None,
+                }
+            };
             Some(String::from_utf8_lossy(&bytes).into_owned())
         };
         let ran = match (whole(stdout), whole(stderr)) {

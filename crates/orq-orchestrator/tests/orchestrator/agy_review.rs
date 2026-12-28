@@ -461,6 +461,15 @@ fn a_review_whose_output_stays_open_after_systemd_run_ended_fails_in_time() {
         assert!(why.contains(says), "{state}: {why}");
         assert!(started.elapsed() < Duration::from_secs(15), "{state}");
     }
+
+    // Too much is known at once, so the time to read the rest, 15 seconds here, is not waited out.
+    std::env::remove_var("ORQ_TEST_AGY_STOP_MS");
+    world.program("systemctl", "echo ActiveState=inactive");
+    world.agy_does("(sleep 1; head -c 5000000 /dev/zero; exec sleep 20) &");
+    let started = Instant::now();
+    let why = world.review().err().unwrap();
+    assert!(why.contains("too much"), "{why}");
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]
