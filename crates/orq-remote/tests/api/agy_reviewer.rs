@@ -1,14 +1,16 @@
 //! `agy` (Google Antigravity) is offered by the web as a reviewer only: the settings, a start, the queue
 //! and a switch take it for the reviewer and refuse it for the implementer, and Draft with orq refuses it.
 
+use crate::projects_run_start_options::Launcher;
 use crate::support::{
     add_run_of_kinds, git_repo_on_main, plain_provider, project_id, setup_with_config,
-    write_pending, NotingLauncher, Setup,
+    write_pending, Setup,
 };
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use orq_core::remote_inbox::LaunchProfiles;
 use serde_json::{json, Value};
 
 const CONFIG: &str = "remote_actions = true\n\n[models.opus]\nharness = \"claude\"\nmodel = \"opus\"\n\n[models.gemini]\nharness = \"agy\"\nmodel = \"Gemini Neon\"\nthinking = \"high\"\n";
@@ -22,19 +24,20 @@ fn setup(label: &str) -> (Setup, PathBuf) {
 /// The answer of a machine that offers `claude` and `agy`.
 fn ask(s: &Setup, method: &str, path: &str, body: Value) -> (u16, Value) {
     let agy = Some(vec!["Gemini Neon".to_string()]);
-    ask_with_models(s, agy, method, path, body)
+    ask_with(s, agy, Arc::default(), method, path, body)
 }
 
-/// As `ask`, with the models that `agy` gave: `None` where it is not installed.
-fn ask_with_models(
+/// As `ask`, with the models that `agy` gave (`None` where it is not installed) and the launcher.
+fn ask_with(
     s: &Setup,
     agy: Option<Vec<String>>,
+    launcher: Arc<Launcher>,
     method: &str,
     path: &str,
     body: Value,
 ) -> (u16, Value) {
     let provider = plain_provider(s)
-        .with_launcher(Arc::new(NotingLauncher::default()))
+        .with_launcher(launcher)
         .with_agent_options(Arc::new(move || {
             let mut options = vec![("claude".to_string(), vec!["opus".to_string()])];
             options.extend(agy.clone().map(|models| ("agy".to_string(), models)));
@@ -121,7 +124,7 @@ fn the_settings_take_agy_as_the_reviewer_and_not_as_the_implementer_or_for_a_dra
 #[test]
 fn a_run_is_started_queued_and_switched_with_agy_as_its_reviewer_only() {
     let (s, alpha) = setup("agy-runs");
-    write_pending(&alpha, &["ready"]);
+    write_pending(&alpha, &["ready", "next"]);
     add_run_of_kinds(
         &s,
         "r-paused",
@@ -143,7 +146,7 @@ fn a_run_is_started_queued_and_switched_with_agy_as_its_reviewer_only() {
     );
     // Not installed, and installed where its lock does not work: then it has no models.
     for models in [None, Some(vec![])] {
-        let (status, without) = ask_with_models(&s, models, "GET", path, Value::Null);
+        let (status, without) = ask_with(&s, models, Arc::default(), "GET", path, Value::Null);
         assert_eq!(status, 200, "{without}");
         assert_eq!(without["profiles"], json!(["opus"]), "{without}");
         assert!(without.get("reviewer_profiles").is_none(), "{without}");
@@ -166,12 +169,32 @@ fn a_run_is_started_queued_and_switched_with_agy_as_its_reviewer_only() {
     }
 
     let name = "agy/Gemini Neon/high";
+    let launcher = Arc::new(Launcher::default());
+    let (status, reply) = ask_with(
+        &s,
+        Some(vec!["Gemini Neon".to_string()]),
+        launcher.clone(),
+        "POST",
+        start,
+        json!({"implementer": "opus", "reviewer": name}),
+    );
+    assert_eq!(status, 202, "{reply}");
+    let chosen = LaunchProfiles {
+        implementer: "opus".into(),
+        reviewer: name.into(),
+    };
+    assert_eq!(
+        *launcher.started.lock().unwrap(),
+        [("ready".to_string(), Some(chosen))]
+    );
     let switched = json!({"role": "reviewer", "profile": name});
     assert_eq!(post(switch, switched).0, 202);
-    let queued = json!({"features": ["ready"], "implementer": "opus", "reviewer": name});
+    let queued = json!({"features": ["next"], "implementer": "opus", "reviewer": name});
     let (status, reply) = post(queue, queued);
     assert_eq!(status, 200, "{reply}");
-    assert_eq!(reply["queue"]["entries"][0]["reviewer"], name, "{reply}");
+    let entry = &reply["queue"]["entries"][1];
+    assert_eq!(entry["feature"], "next", "{reply}");
+    assert_eq!(entry["reviewer"], name, "{reply}");
 }
 
 /// `agy` set as the reviewer of the project or of the machine is what a start is offered first, by its own

@@ -11,9 +11,10 @@ use orq_core::remote_inbox::LaunchProfiles;
 use orq_remote::projects::{LaunchError, RunLauncher};
 use serde_json::{json, Value};
 
+/// Notes each feature it was asked to start, with the profiles chosen for it.
 #[derive(Default)]
-struct Launcher {
-    started: Mutex<Vec<(String, Option<LaunchProfiles>)>>,
+pub struct Launcher {
+    pub started: Mutex<Vec<(String, Option<LaunchProfiles>)>>,
 }
 
 impl RunLauncher for Launcher {
