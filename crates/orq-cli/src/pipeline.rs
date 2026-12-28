@@ -1158,28 +1158,11 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         );
     }
     match (report.ending, report.review_url.as_deref(), report.ci_green) {
-        (Ending::ReviewReady, Some(url), Some(ci_green)) => {
-            let repo_name = repo
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let message = orq_orchestrator::review_ready_message(
-                &repo_name,
-                &record.provider,
-                ci_green,
-                url,
-                &record.branch,
-                // Only the delivery review's recommendation is said; the detail's other notes
-                // (an unavailable review, files changed outside the features) stay in the record.
-                report.detail.as_deref().and_then(|detail| {
-                    detail
-                        .split("; ")
-                        .find(|said| said.starts_with("delivery review: "))
-                }),
-            );
-            deliver(&settings, repo, report.ending.name(), &message);
-        }
         _ if left_to_server => {}
+        (Ending::ReviewReady, Some(url), Some(ci_green)) => {
+            let review = recommendation(report.detail.as_deref());
+            announce_review(&settings, repo, &record, url, ci_green, review);
+        }
         _ => announce(
             &settings,
             repo,
@@ -2877,6 +2860,34 @@ pub(crate) fn announce(
 ) {
     let message = orq_orchestrator::notification_message(feature, ending, detail, url);
     deliver(settings, cwd, ending, &message);
+}
+
+/// The delivery review's recommendation in a finished run's `detail`, whose other notes (an unavailable
+/// review, files changed outside the features) stay in the record.
+pub(crate) fn recommendation(detail: Option<&str>) -> Option<&str> {
+    let mut notes = detail?.split("; ");
+    notes.find(|said| said.starts_with("delivery review: "))
+}
+
+/// Says that the run's review at `url` is ready, with what there is to say of its delivery `review`.
+pub(crate) fn announce_review(
+    settings: &orq_orchestrator::RunSettings,
+    repo: &Path,
+    record: &RunRecord,
+    url: &str,
+    ci_green: bool,
+    review: Option<&str>,
+) {
+    let repo_name = repo.file_name().unwrap_or_default().to_string_lossy();
+    let message = orq_orchestrator::review_ready_message(
+        &repo_name,
+        &record.provider,
+        ci_green,
+        url,
+        &record.branch,
+        review,
+    );
+    deliver(settings, repo, Ending::ReviewReady.name(), &message);
 }
 
 /// Send `message` to the configured notifier and the Claude app, unless `notify_on` excludes `ending`.
@@ -4781,8 +4792,14 @@ fn record_end(
     let advised = investigate_feature(&ledger, options.features).is_none();
     // Held before the ending is recorded, so that whoever sees the ending sees that it is held.
     let mut left_to_server = false;
-    if advised && matches!(ending, "failed" | "blocked") && resumes_stopped_runs(options.project) {
-        let withheld = server_runs();
+    let withheld = server_runs();
+    let held = match ending {
+        "failed" | "blocked" => project_has(options.project, |s| s.resume_stopped_runs),
+        // Its owner, told that it is ready, may act on it: a later server does not send it back.
+        "review_ready" => withheld && project_has(options.project, |s| s.send_back_finished_runs),
+        _ => false,
+    };
+    if advised && held {
         match orq_orchestrator::hold_stop(store, run_id, withheld) {
             Ok(()) => left_to_server = withheld,
             Err(err) => eprintln!("orq: cannot leave the stop of {run_id} to orq serve: {err:?}"),
@@ -4810,17 +4827,19 @@ fn record_early_failure(
     message: &str,
 ) {
     let left_to_server = record_end(store, record, options, "failed", Some(message));
-    if !left_to_server && resumes_stopped_runs(options.project) {
+    if !left_to_server && project_has(options.project, |s| s.resume_stopped_runs) {
         let (repo, features) = (&options.project.root, options.features.join(","));
         announce(settings, repo, &features, "failed", Some(message), None);
     }
 }
 
-/// Whether the project has its stopped runs resumed by themselves, as saved now: the run may have started
-/// before that was changed.
-fn resumes_stopped_runs(project: &orq_git::Project) -> bool {
+/// Whether the project has the setting `on`, as saved now: the run may have started before it was changed.
+fn project_has(
+    project: &orq_git::Project,
+    on: fn(&orq_core::project_settings::ProjectSettings) -> bool,
+) -> bool {
     match crate::settings_cmd::project_settings(project) {
-        Ok(settings) => settings.resume_stopped_runs,
+        Ok(settings) => on(&settings),
         Err(err) => {
             eprintln!("orq: {err}");
             false

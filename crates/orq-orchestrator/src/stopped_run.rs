@@ -4,6 +4,9 @@
 //!
 //! A held stop is a note beside the run's advice. It outlives a restart, and is only dropped once the run was
 //! resumed or its owner was told, so that no stop is lost in between.
+//!
+//! A run that finished with its merge request ready is held the same way in a project that sends those back by
+//! itself: it is resumed with findings of its delivery review, or left to its owner.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,7 +14,10 @@ use orq_core::redact::redact;
 use serde_json::{json, Value};
 
 use crate::delivery_review::cut;
-use crate::delivery_send_back::runs_before;
+use crate::delivery_send_back::{
+    cancel_send_back_by_orq, findings_by_itself, owners_send_back, ready_for_review, runs_before,
+    send_back_by_orq,
+};
 use crate::implement::{next_event_id, now_rfc3339};
 use crate::retention_facts::parse_rfc3339;
 use crate::run_advice::{
@@ -46,6 +52,8 @@ const STARTED: &str = "run.auto_resumed";
 const FAILED: &str = "run.auto_resume_failed";
 /// The event that leaves a held stop to the owner, with the `reason` they are told.
 pub const LEFT_STOPPED: &str = "run.left_stopped";
+/// The event that leaves a finished run to its owner, with the `reason` they are told.
+pub const LEFT_FOR_REVIEW: &str = "run.left_for_review";
 
 /// How much of why a run stays stopped is told, in bytes.
 const REASON_LIMIT: usize = 2000;
@@ -65,7 +73,7 @@ pub struct HeldStop {
 /// How things stand when a held stop is looked at.
 #[derive(Debug, Clone, Copy)]
 pub struct StopLook {
-    /// Whether the project resumes stopped runs by itself.
+    /// Whether the project resumes stopped runs by itself; for a finished run, whether it sends those back.
     pub on: bool,
     /// Unix seconds.
     pub now: u64,
@@ -84,6 +92,11 @@ pub enum StopStep {
     Resume {
         ending: String,
         answer: Option<String>,
+    },
+    /// Send the finished run back from its delivery review at `ending`, with the findings at `findings`.
+    SendBack {
+        ending: String,
+        findings: Vec<usize>,
     },
     /// Leave the run stopped at `ending`, because of `why` ([`leave_stopped`]).
     Stay { ending: String, why: String },
@@ -147,6 +160,21 @@ pub fn held_stop(store: &RunStore, run_id: &str) -> Result<Option<HeldStop>, Sto
     }))
 }
 
+/// Whether the run with these events finished with its merge request ready, and its owner did not accept it.
+fn finished(store: &RunStore, run_id: &str, events: &[Event]) -> Result<bool, StoreError> {
+    let accepted = |event: &Event| event.kind == "run.accept_started";
+    Ok(!events.iter().any(accepted) && ready_for_review(&store.load(run_id)?, events))
+}
+
+/// Whether `run_id` finished with its merge request ready, rather than stopped. One that is gone did neither.
+pub fn is_finished(store: &RunStore, run_id: &str) -> Result<bool, StoreError> {
+    match store.events(run_id) {
+        Ok(events) => finished(store, run_id, &events),
+        Err(StoreError::NotFound(_)) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 /// What is to be done about the stop `held`.
 pub fn stopped_run_step(
     store: &RunStore,
@@ -162,8 +190,10 @@ pub fn stopped_run_step(
     if summary.resumed_as.is_some() {
         return Ok(StopStep::Gone);
     }
+    let finished = finished(store, &held.run_id, &events)?;
     match summary.phase {
         RunPhase::Failed | RunPhase::Blocked | RunPhase::NeedsReview => {}
+        RunPhase::Completed if finished => {}
         // It is about to end, or its owner is accepting it.
         RunPhase::Running | RunPhase::PauseRequested | RunPhase::Accepting => {
             return Ok(StopStep::Wait)
@@ -181,7 +211,7 @@ pub fn stopped_run_step(
     // A process that died before it wrote the ending left its last event as one.
     let cut_off = || {
         let mut latest = events.iter().rev();
-        latest.find(|event| event.kind != LEFT_STOPPED && time_is_up(ASKED_WITHIN))
+        latest.find(|event| !is_left(event) && time_is_up(ASKED_WITHIN))
     };
     let Some(ending) = last_ending(&events).or_else(cut_off) else {
         return Ok(StopStep::Wait);
@@ -198,17 +228,23 @@ pub fn stopped_run_step(
             why,
         })
     };
+    let (doing, done) = if finished {
+        ("sending finished runs back", "send it back")
+    } else {
+        ("resuming stopped runs", "resume it")
+    };
     let claims = claims(&events);
     if let Some(claim) = claims.iter().find(|claim| claim.ending == ending.event_id) {
         return match claim.came_to_nothing(store, look.now) {
-            Some(why) => stay(format!("orq could not resume it by itself: {why}")),
+            Some(why) => stay(format!("orq could not {done} by itself: {why}")),
             None => Ok(StopStep::Wait),
         };
     }
     if events.iter().any(stopped_by_owner) {
         return stay("you stopped it".to_string());
     }
-    if let Some(at) = held.owner_resumed_at {
+    let sent_back_at = || owners_send_back(&events).map(|at| parse_rfc3339(at).unwrap_or(0));
+    if let Some(at) = held.owner_resumed_at.or_else(sent_back_at) {
         if look.now.saturating_sub(at) < STARTED_WITHIN {
             return Ok(StopStep::Wait);
         }
@@ -216,13 +252,28 @@ pub fn stopped_run_step(
     }
     if !look.on {
         return if held.withheld {
-            stay("resuming stopped runs by itself was turned off".to_string())
+            stay(format!("{doing} by itself was turned off"))
         } else {
             Ok(StopStep::Gone)
         };
     }
     if pause_asked_for(&events) {
         return stay("you asked for a pause".to_string());
+    }
+    let for_hours = || {
+        format!(
+            "orq could not {done} by itself for hours: no run could be started, or its project not read"
+        )
+    };
+    if finished {
+        return match findings_by_itself(store, &held.run_id, &events) {
+            Ok(_) if time_is_up(STARTABLE_WITHIN) => stay(for_hours()),
+            Ok(findings) => Ok(StopStep::SendBack {
+                ending: ending.event_id.clone(),
+                findings,
+            }),
+            Err(why) => stay(why),
+        };
     }
     match resumed_by_itself(store, &held.run_id, &events) {
         Ok(times) if times >= RESUMES => {
@@ -245,10 +296,7 @@ pub fn stopped_run_step(
             }
         }
         Some(advice) if advice["current"] == true => match followed(&advice) {
-            Ok(_) if time_is_up(STARTABLE_WITHIN) => stay(
-                "orq could not resume it by itself for hours: no run could be started, or its project not read"
-                    .to_string(),
-            ),
+            Ok(_) if time_is_up(STARTABLE_WITHIN) => stay(for_hours()),
             Ok(answer) => Ok(StopStep::Resume {
                 ending: ending.event_id.clone(),
                 answer,
@@ -269,18 +317,45 @@ pub fn claim_resume(
     answer: Option<&str>,
 ) -> Result<bool, StoreError> {
     let _requests = lock_requests(store)?;
+    claim(store, run_id, json!({"ending": ending, "answer": answer}))
+}
+
+/// Takes the send back of the finished `run_id` from its `ending` for orq, as [`claim_resume`] takes a resume,
+/// and records it with the findings at `findings`: the task to resume the run with, if it is orq's.
+pub fn claim_send_back(
+    store: &RunStore,
+    run_id: &str,
+    ending: &str,
+    findings: &[usize],
+) -> Result<Option<String>, StoreError> {
+    let _requests = lock_requests(store)?;
+    if owners_send_back(&store.events(run_id)?).is_some()
+        || !claim(store, run_id, json!({"ending": ending, "send_back": true}))?
+    {
+        return Ok(None);
+    }
+    match send_back_by_orq(store, run_id, findings) {
+        Ok(task) => Ok(Some(task)),
+        Err(why) => {
+            record_auto_resume_failed(store, run_id, &why)?;
+            Ok(None)
+        }
+    }
+}
+
+/// Records the `payload` of a resume orq takes, unless the run went on from its `ending` or that was taken.
+fn claim(store: &RunStore, run_id: &str, payload: Value) -> Result<bool, StoreError> {
     let events = store.events(run_id)?;
-    let stands = last_ending(&events).is_some_and(|last| last.event_id == ending)
+    let stands = last_ending(&events).is_some_and(|last| payload["ending"] == last.event_id)
         && summarize_live_run(&events).resumed_as.is_none();
-    if !stands || claims(&events).iter().any(|claim| claim.ending == ending) {
+    if !stands
+        || claims(&events)
+            .iter()
+            .any(|c| payload["ending"] == c.ending)
+    {
         return Ok(false);
     }
-    record(
-        store,
-        run_id,
-        CLAIMED,
-        json!({"ending": ending, "answer": answer}),
-    )?;
+    record(store, run_id, CLAIMED, payload)?;
     Ok(true)
 }
 
@@ -293,16 +368,19 @@ pub fn record_auto_resumed(
     record(store, run_id, STARTED, json!({"resumed_as": resumed_as}))
 }
 
-/// The resume orq claimed last of `run_id` was refused or failed to start: `why`.
+/// The resume orq claimed last of `run_id` was refused or failed to start: `why`. A send back it was for is
+/// withdrawn.
 pub fn record_auto_resume_failed(
     store: &RunStore,
     run_id: &str,
     why: &str,
 ) -> Result<(), StoreError> {
+    cancel_send_back_by_orq(store, run_id)?;
     record(store, run_id, FAILED, json!({"reason": redact(why)}))
 }
 
-/// Leaves `run_id` stopped at `ending`, because of `why`: orq does not resume it from there any more.
+/// Leaves `run_id` stopped at `ending`, or finished, because of `why`: orq does not resume it from there any
+/// more.
 pub fn leave_stopped(
     store: &RunStore,
     run_id: &str,
@@ -319,17 +397,29 @@ pub fn leave_stopped(
     // Redacted before it is cut: half a secret is not known as one.
     let reason = redact(&format!("{why}{}", stopped.unwrap_or_default()));
     let reason = cut(&reason, REASON_LIMIT);
+    // One that a server recorded and then died before it started.
+    cancel_send_back_by_orq(store, run_id)?;
+    let kind = if finished(store, run_id, &events)? {
+        LEFT_FOR_REVIEW
+    } else {
+        LEFT_STOPPED
+    };
     record(
         store,
         run_id,
-        LEFT_STOPPED,
+        kind,
         json!({"ending": ending, "reason": reason}),
     )
 }
 
+/// Whether `event` leaves a held run to its owner.
+fn is_left(event: &Event) -> bool {
+    event.kind == LEFT_STOPPED || event.kind == LEFT_FOR_REVIEW
+}
+
 /// The event that left the run with these events stopped at `ending`, if it was.
 fn left_at<'a>(events: &'a [Event], ending: &str) -> Option<&'a Event> {
-    let left = |event: &&Event| event.kind == LEFT_STOPPED && event.payload["ending"] == ending;
+    let left = |event: &&Event| is_left(event) && event.payload["ending"] == ending;
     events.iter().find(left)
 }
 
@@ -356,14 +446,20 @@ pub struct AutoResume {
     pub resumed_as: Option<String>,
 }
 
-/// The resumes orq did by itself of `run_id` and the runs it carries on, the first one first. Those of the
-/// runs before are left out when they cannot be read.
+/// Whether orq took a resume or a send back of `run_id`, which has not taken the run over yet.
+pub fn resuming_by_itself(store: &RunStore, run_id: &str) -> bool {
+    let events = store.events(run_id).unwrap_or_default();
+    summarize_run(&events).resumed_as.is_none() && claims(&events).iter().any(|c| c.counts(&events))
+}
+
+/// The resumes orq did by itself of `run_id` and the runs it carries on, the first one first, but not its send
+/// backs. Those of the runs before are left out when they cannot be read.
 pub fn auto_resumes(store: &RunStore, run_id: &str) -> Result<Vec<AutoResume>, StoreError> {
     let mut runs = vec![(run_id.to_string(), store.events(run_id)?)];
     runs.extend(runs_before(store, run_id).unwrap_or_default());
     let resumes = |(run, events): &(String, Vec<Event>)| {
         let claims = claims(events).into_iter();
-        let resumes = claims.filter(|claim| claim.counts(events));
+        let resumes = claims.filter(|claim| !claim.send_back && claim.counts(events));
         let resume = |claim: Claimed| AutoResume {
             run_id: run.clone(),
             at: claim.at,
@@ -380,6 +476,8 @@ struct Claimed {
     /// The stop it is of.
     ending: String,
     answer: Option<String>,
+    /// Whether it sends a finished run back.
+    send_back: bool,
     /// When it was claimed, in Unix seconds.
     at: u64,
     /// The run it started as, once that is known.
@@ -427,6 +525,7 @@ fn claims(events: &[Event]) -> Vec<Claimed> {
             (CLAIMED, _) => claims.push(Claimed {
                 ending: text("ending").unwrap_or_default(),
                 answer: text("answer"),
+                send_back: event.payload["send_back"] == true,
                 at: parse_rfc3339(&event.occurred_at).unwrap_or(0),
                 resumed_as: None,
                 failed: None,
@@ -434,7 +533,7 @@ fn claims(events: &[Event]) -> Vec<Claimed> {
             (STARTED, Some(claim)) => claim.resumed_as = text("resumed_as"),
             (FAILED, Some(claim)) => claim.failed = text("reason"),
             // The owner was told that it is theirs: a resume after that is not this one.
-            (LEFT_STOPPED, Some(claim)) if event.payload["ending"] == *claim.ending => {
+            (_, Some(claim)) if is_left(event) && event.payload["ending"] == *claim.ending => {
                 claim.failed = text("reason")
             }
             _ => {}
@@ -447,7 +546,8 @@ fn claims(events: &[Event]) -> Vec<Claimed> {
 fn resumed_by_itself(store: &RunStore, run_id: &str, events: &[Event]) -> Result<usize, String> {
     let times = |events: &[Event]| {
         let claims = claims(events).into_iter();
-        claims.filter(|claim| claim.counts(events)).count()
+        let resumes = claims.filter(|claim| !claim.send_back && claim.counts(events));
+        resumes.count()
     };
     let before = runs_before(store, run_id)?;
     let earlier: usize = before.iter().map(|(_, events)| times(events)).sum();

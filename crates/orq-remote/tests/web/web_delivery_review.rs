@@ -424,6 +424,52 @@ fn the_second_look_shows_beside_its_findings_with_its_count_and_its_tokens_apart
 }
 
 #[test]
+fn a_finding_that_needs_its_owners_decision_says_which_beside_it() {
+    let judged = [
+        json!({"answer": "needs a decision", "reason": "the totals are not stored",
+        "decision": "Add a migration for the totals?"}),
+    ];
+    let looked =
+        json!({"status": "answered", "reason": null, "worth_fixing": "0 of 1 worth fixing"});
+
+    let Some((_, texts)) = second_looked(&judged, looked, &[]) else {
+        return;
+    };
+
+    let holds = |text: &String| {
+        [
+            "the totals are not stored",
+            "Add a migration for the totals?",
+        ]
+        .iter()
+        .all(|said| text.contains(said))
+    };
+    assert!(texts.iter().any(holds), "{texts:?}");
+}
+
+#[test]
+fn a_run_orq_sent_back_by_itself_says_so_with_the_findings_it_was_sent_back_with() {
+    let findings = ["a 500 on export", "a slow query", "a lost order"]
+        .map(|problem| acted("high", "fix now", problem, "it breaks"));
+    let review = json!({"status": "reviewed", "verdict": "hold", "summary": "Adds the export.",
+        "recommendation": "fix now", "recommendation_reason": "A 500.",
+        "areas": [area("Testing", "high", "findings")], "findings": findings, "where_to_look": [],
+        "sent_back_by_orq": [0, 2]});
+
+    let Some(out) = page(review, vec![], &["[data-sent-back-by-orq] li"]) else {
+        return;
+    };
+
+    assert_eq!(count(&out, "[data-sent-back-by-orq] li"), 2, "{out}");
+    let texts = last(&out)["settled"]["texts"].as_array().unwrap().iter();
+    let texts: Vec<&str> = texts.filter_map(Value::as_str).collect();
+    let said = |problem: &str| texts.iter().filter(|text| **text == problem).count();
+    // Each is said once in the list of findings, and those it was sent back with once more.
+    let times = ["a 500 on export", "a slow query", "a lost order"].map(said);
+    assert_eq!(times, [2, 1, 2], "{texts:?}");
+}
+
+#[test]
 fn a_missing_second_look_is_said_in_one_line() {
     let missing = json!({"status": "missing", "reason": "it ran out of time", "worth_fixing": null, "usage": null});
     let selectors = ["[data-second-look-missing]", "[data-second-look]"];

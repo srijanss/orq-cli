@@ -1024,7 +1024,8 @@ fn review_findings(store: &RunStore, run_id: &str) -> String {
                 one["line"] = line.into();
             }
             if finding["second_look"].is_object() {
-                one["second_look"] = texts_of(&finding["second_look"], &["answer", "reason"]);
+                let said = ["answer", "reason", "decision"];
+                one["second_look"] = texts_of(&finding["second_look"], &said);
             }
             one
         })

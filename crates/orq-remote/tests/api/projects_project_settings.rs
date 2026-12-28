@@ -64,6 +64,7 @@ fn a_saved_role_and_delivery_are_given_with_the_revision_and_an_unset_role_says_
             reviewer: None,
             delivery: Delivery::MergeLocal,
             resume_stopped_runs: true,
+            send_back_finished_runs: true,
             ..ProjectSettings::default()
         },
     );
@@ -91,6 +92,7 @@ fn a_saved_role_and_delivery_are_given_with_the_revision_and_an_unset_role_says_
             "after_merge": "ask",
             "delivery_review": true,
             "resume_stopped_runs": true,
+            "send_back_finished_runs": true,
             "target_branch": "main",
             "test_time_limit_minutes": 30,
             "session_allow": [],

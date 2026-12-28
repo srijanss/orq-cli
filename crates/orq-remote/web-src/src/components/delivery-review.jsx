@@ -88,13 +88,15 @@ function Place({ place }) {
   );
 }
 
-// A finding in one plain sentence (its problem, for a review from before them), with what the second look
-// said of it, and the rest folded under Details; with `choose`, a checkbox that picks it (by `index`, its
-// place in the review) for a send back.
+// A finding in one plain sentence: its problem, for a review from before them.
+const sentenceOf = (finding) => (typeof finding.plain === "string" ? finding.plain : finding.problem);
+
+// A finding in its plain sentence, with what the second look said of it, and the rest folded under Details;
+// with `choose`, a checkbox that picks it (by `index`, its place in the review) for a send back.
 function Finding({ finding, title, index, choose }) {
   const looked = finding.second_look;
   const plain = typeof finding.plain === "string";
-  const sentence = plain ? finding.plain : finding.problem;
+  const sentence = sentenceOf(finding);
   return (
     <li data-delivery-finding>
       <p className="delivery-area-head">
@@ -102,7 +104,7 @@ function Finding({ finding, title, index, choose }) {
         <Severity severity={finding.severity} />
         <strong>{sentence}</strong>
       </p>
-      {looked ? <p data-second-look={looked.answer}>{"Second look: " + looked.answer + ". " + looked.reason}</p> : null}
+      {looked ? <p data-second-look={looked.answer}>{"Second look: " + looked.answer + ". " + looked.reason + (typeof looked.decision === "string" ? " To decide: " + looked.decision : "")}</p> : null}
       <details data-delivery-details>
         <summary>Details</summary>
         <p className="muted">{title}</p>
@@ -238,6 +240,7 @@ function Reviewed({ review, runId, control, note, setNote }) {
   // Each finding keeps its place in the review, which a send back names, however the page orders them.
   const found = Array.isArray(review.findings) ? review.findings.map((finding, index) => ({ finding, index })).sort((a, b) => rank(a.finding.severity) - rank(b.finding.severity)) : [];
   const looked = review.second_look ?? null;
+  const byOrq = Array.isArray(review.sent_back_by_orq) ? found.filter(({ index }) => review.sent_back_by_orq.includes(index)) : [];
   // A send back starts with the findings to fix now, but for those the second look says to skip.
   const [chosen, setChosen] = useState(() => new Set(Array.isArray(review.preselected) ? review.preselected.filter((index) => Number.isInteger(index) && index >= 0 && index < found.length) : []));
   const toggle = (index) => setChosen((was) => {
@@ -279,6 +282,12 @@ function Reviewed({ review, runId, control, note, setNote }) {
         <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
       )}
       {looked?.status === "missing" ? <p className="muted" data-second-look-missing>{"The second look is missing: " + looked.reason}</p> : null}
+      {byOrq.length > 0 ? (
+        <div data-sent-back-by-orq>
+          <p>orq sent this run back by itself, with:</p>
+          <ul>{byOrq.map(({ finding, index }) => <li key={index}>{sentenceOf(finding)}</li>)}</ul>
+        </div>
+      ) : null}
       {typeof review.not_posted === "string" ? <p className="muted" data-delivery-not-posted>{"Not posted to the MR: " + review.not_posted}</p> : null}
       {described && flagged.length > 0 ? areaList(flagged) : null}
       {described && passed.length > 0 ? <Fold title={"Areas without findings (" + passed.length + ")"}>{areaList(passed)}</Fold> : null}

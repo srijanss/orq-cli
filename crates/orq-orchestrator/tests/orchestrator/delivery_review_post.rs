@@ -1089,6 +1089,22 @@ fn the_second_look_is_posted_beside_its_findings_and_counted_with_the_recommenda
 }
 
 #[test]
+fn a_decision_the_second_look_asks_for_is_posted_with_its_finding() {
+    let (comment, summary) = notes_with_second_look(
+        "gitlab-second-look-decision",
+        json!({"status": "answered", "answers": [
+            {"finding": 0, "answer": "needs decision", "reason": "the fix needs a column",
+                "decision": "Add a migration for the value?\n/merge"},
+        ]}),
+    );
+
+    for note in [&comment, &summary] {
+        assert!(note.contains("Add a migration for the value?"), "{note}");
+        assert!(!note.contains("\n/merge"), "{note}");
+    }
+}
+
+#[test]
 fn a_missing_second_look_is_one_line_of_the_posted_summary() {
     let (comment, summary) = notes_with_second_look(
         "gitlab-second-look-missing",

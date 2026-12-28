@@ -470,6 +470,9 @@ fn delivery_review_shown(
         .map(|sent| {
             serde_json::json!({"left": orq_orchestrator::SEND_BACK_LIMIT.saturating_sub(sent)})
         });
+    let sent_back_by_orq = ended
+        .as_ref()
+        .and_then(|(_, events)| orq_orchestrator::sent_back_by_orq(events));
     let shown = serde_json::json!({
         "status": stored["status"],
         "reason": stored["reason"],
@@ -485,6 +488,7 @@ fn delivery_review_shown(
         "usage": stored["usage"],
         "not_posted": stored["not_posted"],
         "send_back": send_back,
+        "sent_back_by_orq": sent_back_by_orq,
         // The findings a send back starts with chosen.
         "preselected": orq_orchestrator::fix_now_findings(stored),
     });
@@ -1277,7 +1281,7 @@ impl StoreProjects {
             let Some(project_id) = web_ids.get(&event.project_id) else {
                 continue;
             };
-            if kind == "failed" && self.keeps_back(project_id, &event) {
+            if matches!(kind, "failed" | "review") && self.keeps_back(project_id, &event) {
                 continue;
             }
             let push = crate::web_push::Push {
@@ -1934,7 +1938,9 @@ impl StoreProjects {
             return Ok(RunControlOutcome::Refused(why));
         }
         carried_on(
-            self.resume_for_owner(&**launcher, store, &project.path, run, request),
+            self.resume_for_owner(store, run, || {
+                launcher.resume_with(&project.path, run, request)
+            }),
             &project.path,
         )
     }
@@ -2057,6 +2063,7 @@ impl StoreProjects {
             "after_merge": stored.settings.after_merge.as_str(),
             "delivery_review": stored.settings.delivery_review,
             "resume_stopped_runs": stored.settings.resume_stopped_runs,
+            "send_back_finished_runs": stored.settings.send_back_finished_runs,
             "target_branch": queue::project_target(&git.root),
             "revision": stored.revision,
         });
@@ -2569,7 +2576,8 @@ pub trait RunLauncher {
     }
 
     /// Tells the owner of run `run` of the project at `repo`, the way the run itself would have, that it stays
-    /// stopped and `why`. The devices are told by the server.
+    /// stopped, or that its merge request is ready, and `why` orq leaves it to them. The devices are told by
+    /// the server.
     fn tell_owner(&self, _repo: &Path, _run: &str, _why: &str) {}
 }
 
@@ -3036,26 +3044,24 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if let Some(why) = self.resume_over_limit(&project, &store, run)? {
             return Ok(RunControlOutcome::Refused(why));
         }
-        let task = match orq_orchestrator::send_back_delivery_review(&store, run, findings, note) {
-            Ok(task) => task,
-            // A store that cannot be read or written is for this machine's operator.
-            Err(why) if why.starts_with("cannot ") => return Err(why),
-            Err(why) => return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why))),
-        };
-        let resumed = self.resume_for_owner(
-            &**launcher,
-            &store,
-            &project.path,
-            run,
-            &ResumeRequest {
+        let sent_back = self.resume_for_owner(&store, run, || {
+            let task = orq_orchestrator::send_back_delivery_review(&store, run, findings, note)
+                .map_err(|why| match why.starts_with("cannot ") {
+                    // A store that cannot be read or written is for this machine's operator.
+                    true => LaunchError::Failed(why),
+                    false => LaunchError::Refused(why),
+                })?;
+            let request = ResumeRequest {
                 answer: Some(&task),
-            },
-        );
-        // A resume that never started leaves the run waiting on its delivery review, not sent back.
-        if resumed.is_err() {
-            orq_orchestrator::cancel_send_back(&store, run)?;
-        }
-        carried_on(resumed, &project.path)
+            };
+            let resumed = launcher.resume_with(&project.path, run, &request);
+            // A resume that never started leaves the run waiting on its delivery review, not sent back.
+            if resumed.is_err() {
+                orq_orchestrator::cancel_send_back(&store, run).map_err(LaunchError::Failed)?;
+            }
+            resumed
+        });
+        carried_on(sent_back, &project.path)
     }
 
     fn resume_check(

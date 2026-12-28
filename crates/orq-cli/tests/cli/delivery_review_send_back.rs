@@ -4,14 +4,16 @@
 //! new diff: a merge-local run, already merged, lands the fix on top of its merged change, and a
 //! review delivery pushes its branch, which updates its MR.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use orq_core::project_settings::ProjectSettings;
 use orq_test_support::{git, write_executable, write_ledger, FakeAgent, LedgerEntry};
 use serde_json::{json, Value};
 
 use crate::delivery_review_stage::{answer, position, reviewer_answers};
-use crate::support::{committing_agent, github, printed, ProviderWorld, World};
+use crate::orq_serve::announced;
+use crate::support::{committing_agent, github, printed, wait_until, ProviderWorld, World, PR_URL};
 
 fn quote(path: &Path) -> String {
     path.display().to_string().replace('\'', "'\\''")
@@ -32,6 +34,7 @@ fn world(tag: &str) -> (ProviderWorld, FakeAgent) {
         &format!(
             "#!/bin/sh\n\
              case \"$*\" in *'local gate failed'*) exit 0;; esac\n\
+             case \"$*\" in *'--tools Read,Grep,Glob'*) cat '{seen}/../bin/judged.json'; exit 0;; esac\n\
              case \"$*\" in *'sent this run back from its delivery review'*) ;; *) exec '{agent}' \"$@\";; esac\n\
              n=$(ls '{seen}' | grep -c '^fix-')\n\
              n=$((n + 1))\n\
@@ -44,7 +47,35 @@ fn world(tag: &str) -> (ProviderWorld, FakeAgent) {
             seen = quote(&w.base.join("seen")),
         ),
     );
-    (w.with_provider(github().build()), agent)
+    let green = "{\"state\":\"success\",\"statuses\":[],\"total_count\":1,\"check_runs\":[{\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"success\"}]}\n";
+    let forge = github().reply(&["api"], green);
+    (w.with_provider(forge.build()), agent)
+}
+
+/// The project has its finished runs sent back by themselves, and its implementer's second look answers
+/// `judged` for the review's only "fix now" finding. The file its owner's notices go to.
+fn goes_back_by_itself(w: &ProviderWorld, judged: &str) -> PathBuf {
+    w.save_settings(&ProjectSettings {
+        send_back_finished_runs: true,
+        ..ProjectSettings::default()
+    });
+    let mut findings = two_findings();
+    findings[0]["action"] = json!("fix now");
+    findings[0]["why"] = json!("orders are lost");
+    findings[1]["action"] = json!("optional");
+    findings[1]["why"] = json!("nobody looks for one");
+    reviewer_answers(w, &answer("hold", findings));
+    let answers =
+        json!({"answers": [{"finding": 0, "answer": judged, "reason": "feature.txt does it"}]});
+    let result = json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": answers.to_string(), "usage": {"input_tokens": 900, "output_tokens": 40}});
+    std::fs::write(w.base.join("bin/judged.json"), format!("{result}\n")).unwrap();
+    let heard = w.base.join("heard.txt");
+    w.run_settings(&format!(
+        "gate = [\"true\"]\nnotify_cmd = [\"sh\", \"-c\", \"printf '%s\\\\n' \\\"$NOTIFY_MESSAGE\\\" >> '{}'\"]\n",
+        heard.display()
+    ));
+    heard
 }
 
 /// Two findings: a critical one, and a medium one.
@@ -149,6 +180,58 @@ fn a_merged_merge_local_run_sent_back_fixes_the_chosen_findings_on_top_of_the_me
         git(w.repo.root(), &["log", "-1", "--format=%s", "main"]).trim(),
         "fix: delivery review findings 1"
     );
+}
+
+#[test]
+fn orq_serve_sends_a_finished_run_back_once_and_its_owner_hears_only_of_the_run_that_is_theirs() {
+    let (w, _agent) = world("by-itself");
+    let heard = goes_back_by_itself(&w, "worth fixing");
+    let root = std::fs::canonicalize(w.repo.root()).unwrap();
+    let mut serve = World::orq(&w, &w.path);
+    serve
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("ORQ_REMOTE_PROJECTS_ROOT", root.parent().unwrap())
+        .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
+        .current_dir(&root);
+    let _server = announced(serve);
+
+    let ready = run(&w, "review");
+    assert_eq!(ready.status.code(), Some(0), "{}", printed(&ready));
+    wait_until("the owner is told", || heard.exists());
+
+    let task = fix_session(&w, 1, &ready);
+    assert!(task.contains("the feature deletes every order"), "{task}");
+    assert!(!task.contains("the file names no owner"), "{task}");
+    assert_eq!(w.store().run_ids().unwrap().len(), 2, "sent back once");
+    // The run it went on as is as ready, and its review as before, which leaves it to the owner.
+    let heard = std::fs::read_to_string(&heard).unwrap();
+    assert_eq!(heard.lines().count(), 1, "{heard}");
+    for said in [
+        "ready for review, CI green",
+        "already sent back once",
+        PR_URL,
+    ] {
+        assert!(heard.contains(said), "{said}: {heard}");
+    }
+}
+
+#[test]
+fn a_run_that_finishes_with_no_server_running_stays_with_its_owner_who_hears_it_at_once() {
+    let (w, _agent) = world("no-server");
+    let heard = goes_back_by_itself(&w, "worth fixing");
+
+    let ready = run(&w, "review");
+
+    assert_eq!(ready.status.code(), Some(0), "{}", printed(&ready));
+    let heard = std::fs::read_to_string(&heard).unwrap();
+    assert_eq!(heard.lines().count(), 1, "{heard}");
+    assert!(
+        heard.contains("ready for review") && heard.contains(PR_URL),
+        "{heard}"
+    );
+    // A server started later does not send back a run its owner was told is theirs.
+    let held = orq_orchestrator::held_stops(&w.store()).unwrap();
+    assert!(held.is_empty(), "{held:?}");
 }
 
 #[test]

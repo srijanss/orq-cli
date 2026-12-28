@@ -349,6 +349,9 @@ pub struct ProjectSettings {
     /// Whether orq resumes a stopped run by itself when its advice recommends it and needs no
     /// decision of the owner. Off by default.
     pub resume_stopped_runs: bool,
+    /// Whether orq sends a run whose merge request is ready back from its delivery review by itself, once,
+    /// with the findings its second look says are worth fixing. Off by default.
+    pub send_back_finished_runs: bool,
 }
 
 impl Default for ProjectSettings {
@@ -366,6 +369,7 @@ impl Default for ProjectSettings {
             after_merge: AfterMerge::default(),
             delivery_review: true,
             resume_stopped_runs: false,
+            send_back_finished_runs: false,
         }
     }
 }

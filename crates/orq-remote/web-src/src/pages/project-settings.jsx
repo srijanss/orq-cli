@@ -34,6 +34,7 @@ export function parseProjectSettings(data) {
     && (settings.after_merge === undefined || settings.after_merge === "ask" || settings.after_merge === "auto")
     && (settings.delivery_review === undefined || typeof settings.delivery_review === "boolean")
     && (settings.resume_stopped_runs === undefined || typeof settings.resume_stopped_runs === "boolean")
+    && (settings.send_back_finished_runs === undefined || typeof settings.send_back_finished_runs === "boolean")
     && (settings.target_branch === undefined || typeof settings.target_branch === "string")
     && (settings.session_allow === undefined || (Array.isArray(settings.session_allow) && settings.session_allow.every((form) => typeof form === "string")));
   // Waiting for each run's review, and pulling the target, are on unless the server says they are off, as their defaults are.
@@ -258,7 +259,7 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
         return;
       }
       setOptions(listed);
-      setDraft({ sessionAllow: hasSessionAllow ? settings.session_allow.join("\n") : "", implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), testTimeLimit: settings.test_time_limit_minutes === null ? null : String(settings.test_time_limit_minutes), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, deliveryReview: settings.delivery_review, resumeStopped: settings.resume_stopped_runs, revision: settings.revision });
+      setDraft({ sessionAllow: hasSessionAllow ? settings.session_allow.join("\n") : "", implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), testTimeLimit: settings.test_time_limit_minutes === null ? null : String(settings.test_time_limit_minutes), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, deliveryReview: settings.delivery_review, resumeStopped: settings.resume_stopped_runs, sendBackFinished: settings.send_back_finished_runs, revision: settings.revision });
       setPhase("editing");
     } catch (unreachable) {
       setNote("The server could not be reached.");
@@ -275,9 +276,10 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
       // The list goes only when it changed, so an unchanged one asks for no step-up.
       const forms = typedForms(draft.sessionAllow);
       if (hasSessionAllow && forms.join("\n") !== settings.session_allow.join("\n")) optional.session_allow = forms;
-      // A server that does not say whether it reviews deliveries, or resumes stopped runs, is not sent it, so it keeps what it has.
+      // A server that does not say whether it reviews deliveries, resumes stopped runs or sends finished ones back is not sent it, so it keeps what it has.
       if (typeof draft.deliveryReview === "boolean") optional.delivery_review = draft.deliveryReview;
       if (typeof draft.resumeStopped === "boolean") optional.resume_stopped_runs = draft.resumeStopped;
+      if (typeof draft.sendBackFinished === "boolean") optional.send_back_finished_runs = draft.sendBackFinished;
       const response = await actionRequest(path, token, { ...optional, implementer: sentRole(draft.implementer), reviewer: sentRole(draft.reviewer), delivery: draft.delivery, max_active_runs: draft.maxActiveRuns === "" ? null : Number(draft.maxActiveRuns), min_free_disk_gb: typedFloor(draft.minFreeDisk), queue_hours: typedHours(draft.queueHours), queue_stop_on_failure: draft.stopOnFailure, queue_wait_for_review: draft.waitForReview, pull_target_before_runs: draft.pullTarget, after_merge: draft.afterMerge, ...limitChange(draft.testTimeLimit, settings.test_time_limit_minutes), revision: draft.revision });
       if (response.status === 401) return;
       if (response.ok) {
@@ -328,6 +330,11 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
         {typeof settings.resume_stopped_runs === "boolean" ? (
           <SettingsRow label="Stopped runs" editing={editing} group value={<span data-project-resume-stopped-runs>{settings.resume_stopped_runs ? "Resumed with their advice, at most twice, unless it needs your decision" : "Stay stopped until you resume them"}</span>}>
             {editing ? <SettingsToggle data-resume-stopped-runs checked={draft.resumeStopped} disabled={phase !== "editing"} onChange={(on) => setDraft({ ...draft, resumeStopped: on })} text="Resume a stopped run with its advice, at most twice, unless the advice needs your decision" /> : null}
+          </SettingsRow>
+        ) : null}
+        {typeof settings.send_back_finished_runs === "boolean" ? (
+          <SettingsRow label="Finished runs" editing={editing} group value={<span data-project-send-back-finished-runs>{settings.send_back_finished_runs ? "Sent back once with the review findings worth fixing, unless one needs your decision; never once merged" : "Wait for you to read their review"}</span>}>
+            {editing ? <SettingsToggle data-send-back-finished-runs checked={draft.sendBackFinished} disabled={phase !== "editing"} onChange={(on) => setDraft({ ...draft, sendBackFinished: on })} text="Send a finished run back once with the review findings worth fixing, unless one needs your decision. Only for runs that open a review: one orq has merged itself is never sent back by itself" /> : null}
           </SettingsRow>
         ) : null}
       </section>

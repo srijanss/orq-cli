@@ -11,6 +11,7 @@ use orq_core::storage::StorageRoots;
 use orq_orchestrator::{Event, RunRecord, RunStore};
 use serde_json::{json, Value};
 
+use super::auto_resume::forge_review;
 use super::queue::{project_target, review_ref, utc_now, PULL_REMOTE, TARGET_PULLED_EVENT};
 use super::StoreProjects;
 
@@ -64,16 +65,7 @@ impl Step {
 
 /// The forge review of run `run` once it is merged; `None` while it is not, or has none.
 pub(super) fn merged_review(roots: &StorageRoots, run: &str) -> Option<ReviewLifecycle> {
-    if !roots.database().exists() {
-        return None;
-    }
-    let store = orq_core::store::Store::open_read_only(&roots.database()).ok()?;
-    let latest = store
-        .lifecycles_for_run(run)
-        .ok()?
-        .into_iter()
-        .filter(|review| review.provider != LOCAL_PROVIDER)
-        .last();
+    let latest = forge_review(roots, run).ok()?;
     latest.filter(|review| review.state == ProviderState::Merged)
 }
 

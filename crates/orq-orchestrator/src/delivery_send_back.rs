@@ -1,17 +1,19 @@
 //! Sending a run back from its delivery review: the owner chooses some of its findings, and the
 //! run is resumed with exactly those (and the owner's note) as its session's task. The send back is
-//! recorded with the run the review belongs to.
+//! recorded with the run the review belongs to. In a project that asks for it, orq makes the first one by
+//! itself, with the findings the review's second look says are worth fixing.
 
 use std::path::Path;
 
 use orq_core::project_settings::Delivery;
 use orq_core::redact::redact;
+use orq_core::review_inbox::ReviewAction;
 use orq_core::store::run_queue::MAX_ANSWER_CHARS;
 use serde_json::{json, Value};
 
-use crate::delivery_review::{cut, record_event, stored_delivery_review};
+use crate::delivery_review::{cut, findings_worth_fixing, record_event, stored_delivery_review};
 use crate::outcome::git_raw;
-use crate::store::{Event, RunRecord, RunStore};
+use crate::store::{Event, RunRecord, RunStore, StoreError};
 
 /// The event a send back records with the run whose delivery review it came from.
 pub const SENT_BACK: &str = "delivery_review.sent_back";
@@ -31,6 +33,32 @@ pub fn cancel_send_back(store: &RunStore, run_id: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot read {run_id}: {e:?}"))?;
     record_event(store, &record, SEND_BACK_CANCELLED, json!({}))
         .map_err(|e| format!("cannot record the cancelled send back of {run_id}: {e:?}"))
+}
+
+/// Withdraws `run_id`'s last send back, as [`cancel_send_back`] does, when orq made it by itself.
+pub(crate) fn cancel_send_back_by_orq(store: &RunStore, run_id: &str) -> Result<(), StoreError> {
+    let events = store.events(run_id)?;
+    if kept_send_back(&events).is_some_and(made_by_orq) {
+        record_event(store, &store.load(run_id)?, SEND_BACK_CANCELLED, json!({}))?;
+    }
+    Ok(())
+}
+
+fn made_by_orq(sent_back: &Event) -> bool {
+    sent_back.payload["by"] == BY_ORQ
+}
+
+/// When the run with these events was last sent back by its owner, unless that was withdrawn.
+pub(crate) fn owners_send_back(events: &[Event]) -> Option<&str> {
+    let sent_back = kept_send_back(events).filter(|sent_back| !made_by_orq(sent_back))?;
+    Some(&sent_back.occurred_at)
+}
+
+/// The findings (positions in its stored review's) orq sent the run with these events back with by itself,
+/// unless that was withdrawn or its owner sent it back.
+pub fn sent_back_by_orq(events: &[Event]) -> Option<&Value> {
+    let sent_back = kept_send_back(events).filter(|sent_back| made_by_orq(sent_back))?;
+    Some(&sent_back.payload["findings"])
 }
 
 /// The last send back in `events` that was not withdrawn by a cancel before the next send back.
@@ -77,7 +105,7 @@ pub(crate) fn earlier_send_backs(store: &RunStore, run_id: &str, limit: usize) -
     for (run, event) in sent {
         let note = redacted_and_cut(event.payload["note"].as_str().unwrap_or(""), note_limit);
         left = left.saturating_sub(note.len());
-        let mut given = if event.payload["by"] == BY_ORQ {
+        let mut given = if made_by_orq(event) {
             json!({ "made_by": "orq", "orq_note": note })
         } else {
             json!({ "made_by": "the owner", "owner_note": note })
@@ -178,6 +206,64 @@ pub fn send_back_delivery_review(
     chosen: &[usize],
     note: &str,
 ) -> Result<String, String> {
+    send_back(store, run_id, chosen, note, false)
+}
+
+/// Sends `run_id` back as [`send_back_delivery_review`] does, recorded as made by orq.
+pub(crate) fn send_back_by_orq(
+    store: &RunStore,
+    run_id: &str,
+    chosen: &[usize],
+) -> Result<String, String> {
+    send_back(store, run_id, chosen, "", true)
+}
+
+/// The findings orq may send the finished `run_id` back with by itself, or why its owner is to decide: it was
+/// sent back before, or already looked at, or its second look does not settle it.
+pub(crate) fn findings_by_itself(
+    store: &RunStore,
+    run_id: &str,
+    events: &[Event],
+) -> Result<Vec<usize>, String> {
+    let after_ending = events
+        .iter()
+        .rev()
+        .take_while(|event| event.kind != "run.completed");
+    let by_owner = [
+        ReviewAction::Resolve,
+        ReviewAction::Dismiss,
+        ReviewAction::Reopen,
+    ]
+    .map(ReviewAction::event_kind);
+    if after_ending
+        .into_iter()
+        .any(|event| by_owner.contains(&event.kind.as_str()))
+    {
+        return Err("you already acted on its review".to_string());
+    }
+    let sent_back = sent_back_before(store, run_id)
+        .map_err(|why| format!("orq cannot tell whether it was sent back before: {why}"))?;
+    if sent_back > 0 {
+        return Err("it was already sent back once".to_string());
+    }
+    let stored = stored_delivery_review(store, run_id)
+        .map_err(|error| format!("its delivery review could not be read: {error}"))?
+        .ok_or("it has no delivery review")?;
+    let chosen = findings_worth_fixing(&stored)?;
+    let findings = stored["review"]["findings"].as_array();
+    let findings = findings.map_or(&[][..], Vec::as_slice);
+    let picked: Vec<&Value> = chosen.iter().map(|&at| &findings[at]).collect();
+    session_task(&picked, "", true)?;
+    Ok(chosen)
+}
+
+fn send_back(
+    store: &RunStore,
+    run_id: &str,
+    chosen: &[usize],
+    note: &str,
+    by_orq: bool,
+) -> Result<String, String> {
     let record = store
         .load(run_id)
         .map_err(|e| format!("cannot read {run_id}: {e:?}"))?;
@@ -218,21 +304,26 @@ pub fn send_back_delivery_review(
         })
         .collect::<Result<Vec<&Value>, String>>()?;
     let note = note.trim();
-    // The task reaches the session as the resume's answer: one the resume would refuse is not recorded.
-    let task = task(&picked, note);
+    let task = session_task(&picked, note, by_orq)?;
+    let mut sent_back = json!({ "findings": chosen, "note": note });
+    if by_orq {
+        sent_back["by"] = BY_ORQ.into();
+    }
+    record_event(store, &record, SENT_BACK, sent_back)
+        .map_err(|e| format!("cannot record the send back of {run_id}: {e:?}"))?;
+    Ok(task)
+}
+
+/// The [`task`] of a send back, which reaches the session as the resume's answer: refused when the resume
+/// would refuse it.
+fn session_task(findings: &[&Value], note: &str, by_orq: bool) -> Result<String, String> {
+    let task = task(findings, note, by_orq);
     if task.chars().count() > MAX_ANSWER_CHARS {
         return Err(format!(
             "the chosen findings are too long to send back at once (the session's task is at most \
              {MAX_ANSWER_CHARS} characters); choose fewer findings or a shorter note"
         ));
     }
-    record_event(
-        store,
-        &record,
-        SENT_BACK,
-        json!({ "findings": chosen, "note": note }),
-    )
-    .map_err(|e| format!("cannot record the send back of {run_id}: {e:?}"))?;
     Ok(task)
 }
 
@@ -373,9 +464,14 @@ pub fn sent_back_before(store: &RunStore, run_id: &str) -> Result<usize, String>
 
 /// The session's task: the chosen findings, each with where it is, what goes wrong and what to
 /// check, then the owner's note.
-fn task(findings: &[&Value], note: &str) -> String {
-    let mut task = String::from(
-        "The owner sent this run back from its delivery review to fix the findings below on this \
+fn task(findings: &[&Value], note: &str, by_orq: bool) -> String {
+    let sent_back = if by_orq {
+        "orq sent this run back from its delivery review by itself"
+    } else {
+        "The owner sent this run back from its delivery review"
+    };
+    let mut task = format!(
+        "{sent_back} to fix the findings below on this \
          branch. For each finding about behaviour, add a test that fails without the fix first, as \
          the TDD cycle does; a finding about anything else needs no test. Fix only these findings.\n",
     );

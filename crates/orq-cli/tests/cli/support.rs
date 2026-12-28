@@ -270,16 +270,20 @@ impl World {
 
     /// Saves the project's delivery in this machine's orq.db, as the web saves it.
     pub fn save_delivery(&self, delivery: Delivery) {
+        self.save_settings(&ProjectSettings {
+            delivery,
+            ..ProjectSettings::default()
+        });
+    }
+
+    /// Saves the project's settings in this machine's orq.db, as the web saves them.
+    pub fn save_settings(&self, settings: &ProjectSettings) {
         let mut store = Store::open(&self.roots().database()).unwrap();
         let root = std::fs::canonicalize(self.repo.root()).unwrap();
         let revision = store.project_settings(&root).unwrap().revision;
-        let settings = ProjectSettings {
-            delivery,
-            ..ProjectSettings::default()
-        };
         assert!(matches!(
             store
-                .save_project_settings(&root, revision, &settings)
+                .save_project_settings(&root, revision, settings)
                 .unwrap(),
             SaveOutcome::Saved { .. }
         ));

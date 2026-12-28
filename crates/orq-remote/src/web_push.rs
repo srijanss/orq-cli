@@ -648,6 +648,7 @@ pub fn kind_of(event: &orq_orchestrator::Event) -> Option<&'static str> {
     match event.kind.as_str() {
         "run.needs_input" => Some("needs_input"),
         "run.failed" | "run.blocked" | orq_orchestrator::LEFT_STOPPED => Some("failed"),
+        orq_orchestrator::LEFT_FOR_REVIEW => Some("review"),
         "run.launched" | "run.started" => Some("started"),
         "run.completed" => match event
             .payload

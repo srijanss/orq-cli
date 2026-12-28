@@ -85,7 +85,7 @@ pub use delivery_review::{
 pub use delivery_review_post::post_delivery_review;
 pub use delivery_send_back::{
     cancel_send_back, merged_with_review, ready_for_review, send_back_delivery_review,
-    sent_back_before, sent_back_since_ending, SEND_BACK_LIMIT,
+    sent_back_before, sent_back_by_orq, sent_back_since_ending, SEND_BACK_LIMIT,
 };
 pub use discard::{
     discard_preview, discard_run, discard_run_before_remove, discard_run_then,
@@ -221,9 +221,10 @@ pub use stop::{
     owner_state, owner_state_in, run_ending_lock, stop_run, terminate_process, OwnerState,
 };
 pub use stopped_run::{
-    auto_resumes, claim_resume, held_stop, held_stops, hold_stop, leave_stopped, owner_resumes,
-    record_auto_resume_failed, record_auto_resumed, release_stop, stopped_run_step, withhold_stop,
-    AutoResume, HeldStop, StopLook, StopStep, LEFT_STOPPED,
+    auto_resumes, claim_resume, claim_send_back, held_stop, held_stops, hold_stop, is_finished,
+    leave_stopped, owner_resumes, record_auto_resume_failed, record_auto_resumed, release_stop,
+    resuming_by_itself, stopped_run_step, withhold_stop, AutoResume, HeldStop, StopLook, StopStep,
+    LEFT_FOR_REVIEW, LEFT_STOPPED,
 };
 pub use store::{
     feature_id, Claim, Event, FrozenSettings, RoleProfile, RunLimits, RunRecord, RunStore,

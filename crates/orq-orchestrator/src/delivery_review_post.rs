@@ -699,12 +699,17 @@ fn sentence(finding: &Value) -> String {
     }
 }
 
-/// What the second look says of `finding` and why, when it judged it.
+/// What the second look says of `finding` and why, when it judged it, and what the owner has to
+/// decide.
 fn second_look(finding: &Value) -> Option<String> {
     let judged = &finding["second_look"];
     let answer = judged["answer"].as_str()?;
+    let decision = match judged["decision"].as_str() {
+        Some(_) => format!(" To decide: {}", safe(&judged["decision"])),
+        None => String::new(),
+    };
     Some(format!(
-        "Second look: {answer}. {}",
+        "Second look: {answer}. {}{decision}",
         safe(&judged["reason"])
     ))
 }

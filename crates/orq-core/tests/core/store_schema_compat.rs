@@ -44,10 +44,14 @@ fn upgrade_as_newer_orq(db: &std::path::Path, breaking: bool) -> u32 {
 }
 
 #[test]
-fn versions_20_and_21_only_add_columns() {
-    let db = scratch("v21");
+fn versions_20_to_22_only_add_columns() {
+    let db = scratch("v22");
     drop(Store::open(&db).unwrap());
-    assert_eq!(Store::LATEST_VERSION, 21);
+    assert_eq!(Store::LATEST_VERSION, 22);
+    assert!(
+        !orq_core::store::is_breaking(22),
+        "migration 22 only adds send_back_finished_runs, with a default"
+    );
     assert!(
         !orq_core::store::is_breaking(21),
         "migration 21 only adds resume_stopped_runs, with a default"

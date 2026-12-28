@@ -502,6 +502,27 @@ fn resuming_stopped_runs_is_saved_and_an_older_database_reads_it_as_off() {
 }
 
 #[test]
+fn sending_finished_runs_back_is_saved_and_an_older_database_reads_it_as_off() {
+    let (mut store, db) = open("send-back-finished-runs");
+    let alpha = Path::new("/work/alpha");
+    let on = ProjectSettings {
+        send_back_finished_runs: true,
+        ..ProjectSettings::default()
+    };
+    store.save_project_settings(alpha, 0, &on).unwrap();
+    assert_eq!(store.project_settings(alpha).unwrap().settings, on);
+    drop(store);
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("ALTER TABLE project_settings DROP COLUMN send_back_finished_runs;")
+        .unwrap();
+    conn.pragma_update(None, "user_version", 21).unwrap();
+    drop(conn);
+    let older = Store::read_project_settings(&db, alpha).unwrap().settings;
+    assert_eq!(older, ProjectSettings::default());
+}
+
+#[test]
 fn pulling_the_target_before_runs_is_on_by_default_and_saved_off() {
     let (mut store, db) = open("pull-target");
     let alpha = Path::new("/work/alpha");

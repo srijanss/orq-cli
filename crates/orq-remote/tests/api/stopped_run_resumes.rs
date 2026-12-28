@@ -26,16 +26,41 @@ use serde_json::{json, Value};
 const MINUTE: &str = "2026-12-20T10:00";
 
 /// What the fake launcher was asked to resume: the run and the answer given.
-type Resumed = (String, Option<String>);
+pub type Resumed = (String, Option<String>);
 
 /// Resumes runs the way `orq run resume` records them.
-struct Launcher {
+pub struct Launcher {
     state: PathBuf,
-    resumed: Mutex<Vec<Resumed>>,
+    pub resumed: Mutex<Vec<Resumed>>,
     /// The runs whose owner it was to tell, and why each stays stopped.
-    told: Mutex<Vec<(String, String)>>,
+    pub told: Mutex<Vec<(String, String)>>,
     /// Whether the run a resume starts has yet to record itself.
-    slow: AtomicBool,
+    pub slow: AtomicBool,
+    /// Whether no resume can start its run.
+    pub broken: AtomicBool,
+}
+
+impl Launcher {
+    pub fn new(state: &Path) -> Arc<Launcher> {
+        Arc::new(Launcher {
+            state: state.to_path_buf(),
+            resumed: Mutex::default(),
+            told: Mutex::default(),
+            slow: AtomicBool::new(false),
+            broken: AtomicBool::new(false),
+        })
+    }
+
+    /// Asserts that the owner of alpha's `run` was told once, with `why`, which a push of the event `left`
+    /// says too.
+    pub fn assert_told(&self, projects: &StoreProjects, run: &str, left: &str, why: &str) {
+        let text = projects.push_text("alpha", Some(run), left).unwrap();
+        let body = text.unwrap()["body"].to_string();
+        assert!(body.contains(why), "{body}");
+        let told = self.told.lock().unwrap();
+        let told: Vec<_> = told.iter().filter(|(told, _)| told == run).collect();
+        assert!(told.len() == 1 && told[0].1.contains(why), "{told:?}");
+    }
 }
 
 impl RunLauncher for Launcher {
@@ -51,6 +76,9 @@ impl RunLauncher for Launcher {
     ) -> Result<String, LaunchError> {
         let mut resumed = self.resumed.lock().unwrap();
         resumed.push((run.to_string(), request.answer.map(str::to_string)));
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(LaunchError::Failed("orq could not be run".into()));
+        }
         if self.slow.load(Ordering::SeqCst) {
             return Ok(format!("{run}-r"));
         }
@@ -129,12 +157,7 @@ impl Stopped {
             ..ProjectSettings::default()
         };
         support::save_settings(&s.roots, &repo, &settings);
-        let launcher = Arc::new(Launcher {
-            state: s.roots.state.clone(),
-            resumed: Mutex::default(),
-            told: Mutex::default(),
-            slow: AtomicBool::new(false),
-        });
+        let launcher = Launcher::new(&s.roots.state);
         support::subscribe_device(&s.roots);
         let projects = support::provider_with(&s, Some(&launcher));
         Stopped {
@@ -203,13 +226,8 @@ impl Stopped {
     fn assert_told(&self, run: &str, why: &str) {
         let left = events_of(&self.s.roots, run, "run.left_stopped");
         assert_eq!(left.len(), 1, "{left:?}");
-        let event = &left[0].event_id;
-        let text = self.projects.push_text("alpha", Some(run), event).unwrap();
-        let body = text.unwrap()["body"].to_string();
-        assert!(body.contains(why), "{body}");
-        let told = self.launcher.told.lock().unwrap();
-        let told: Vec<_> = told.iter().filter(|(told, _)| told == run).collect();
-        assert!(told.len() == 1 && told[0].1.contains(why), "{told:?}");
+        self.launcher
+            .assert_told(&self.projects, run, &left[0].event_id, why);
     }
 
     fn resumed(&self) -> Vec<Resumed> {

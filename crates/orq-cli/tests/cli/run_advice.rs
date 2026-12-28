@@ -2,7 +2,7 @@
 //! run's implementer as a read-only session in the run's worktree, and resumes the run with it where the
 //! project asks for that.
 
-use orq_core::project_settings::{ProjectSettings, SaveOutcome};
+use orq_core::project_settings::ProjectSettings;
 use orq_test_support::{write_executable, write_ledger_bytes};
 use serde_json::json;
 
@@ -101,14 +101,10 @@ fn orq_serve_resumes_a_failed_run_with_its_advice_and_its_owner_hears_only_of_th
         heard.display()
     ));
     let root = std::fs::canonicalize(w.repo.root()).unwrap();
-    let settings = ProjectSettings {
+    w.save_settings(&ProjectSettings {
         resume_stopped_runs: true,
         ..ProjectSettings::default()
-    };
-    let mut saved = orq_core::store::Store::open(&w.roots().database()).unwrap();
-    let revision = saved.project_settings(&root).unwrap().revision;
-    let outcome = saved.save_project_settings(&root, revision, &settings);
-    assert!(matches!(outcome.unwrap(), SaveOutcome::Saved { .. }));
+    });
     let mut serve = World::orq(&w, &w.path);
     serve
         .args(["serve", "--listen", "127.0.0.1:0"])

@@ -1534,6 +1534,27 @@ fn a_fix_now_finding_the_second_look_skips_is_stored_with_why_and_not_ticked() {
 }
 
 #[test]
+fn the_second_look_can_say_that_a_finding_needs_the_owners_decision_and_which() {
+    let w = world("second-look-decision");
+    let judged = json!({"answers": [
+        {"finding": 1, "answer": "needs decision", "reason": "The fix needs a new column.",
+            "decision": "Add a migration for mine.txt?"},
+        {"finding": 2, "answer": "worth fixing", "reason": "The old route reads mine.txt."},
+    ]});
+    let mut agents = fix_now_review(FakeReviewer::answering(vec![Ok(judged.to_string())]));
+
+    let detail = reviewed_detail(&w, &mut agents);
+
+    let stored = stored(&w);
+    assert_eq!(stored["second_look"]["answers"], judged["answers"]);
+    assert!(detail.contains("1 of 2 worth fixing"), "{detail}");
+    assert!(detail.contains("1 needs your decision"), "{detail}");
+    let shown = orq_orchestrator::DeliveryReview { stored }.judged_findings();
+    let decision = &shown[1]["second_look"]["decision"];
+    assert_eq!(decision, "Add a migration for mine.txt?");
+}
+
+#[test]
 fn a_second_look_that_gives_no_answer_keeps_the_review_and_its_ticks() {
     let wait = Duration::from_secs(30);
     let unanswered = r#"{"answers": [{"finding": 0, "answer": "skip", "reason": "not asked"}]}"#;
@@ -1569,6 +1590,10 @@ fn a_finding_the_second_look_does_not_judge_clearly_stays_ticked_without_an_answ
             json!([{"finding": 1, "answer": "maybe", "reason": "hm"}]),
         ),
         ("no-reason", json!([{"finding": 1, "answer": "skip"}])),
+        (
+            "no-decision",
+            json!([{"finding": 1, "answer": "needs decision", "reason": "hm"}]),
+        ),
         (
             "both",
             json!([

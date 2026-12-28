@@ -16,10 +16,10 @@ use orq_core::store::run_queue::{
 };
 use orq_core::store::Store;
 use orq_features::{FeatureEntry, Ineligible};
-use orq_orchestrator::{RunPhase, RunStore};
+use orq_orchestrator::{resuming_by_itself, RunPhase, RunStore};
 use serde_json::{json, Value};
 
-use super::auto_resume::{holds_stop, resuming_by_itself, stop_is_held};
+use super::auto_resume::{holds_stop, stop_is_held};
 use super::{carried_on, discover, read_ledger, start_blocked, ResumeRequest, StoreProjects};
 
 // Declared here, not in projects.rs, so the commands a merge-local run's merge sets off live in their own file.
@@ -1050,13 +1050,9 @@ impl StoreProjects {
                     answer: action.answer.as_deref(),
                 };
                 carried_on(
-                    self.resume_for_owner(
-                        &**launcher,
-                        &store,
-                        &project.path,
-                        &action.run,
-                        &request,
-                    ),
+                    self.resume_for_owner(&store, &action.run, || {
+                        launcher.resume_with(&project.path, &action.run, &request)
+                    }),
                     &project.path,
                 )
             }

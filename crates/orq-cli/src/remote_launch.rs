@@ -284,6 +284,26 @@ impl RunLauncher for CliLauncher {
             };
         let store = orq_orchestrator::RunStore::new(&root);
         let events = store.events(run).unwrap_or_default();
+        let finished = orq_orchestrator::is_finished(&store, run).unwrap_or(false);
+        let review = orq_orchestrator::review_url(&events).filter(|_| finished);
+        if let (Some(url), Ok(record)) = (review, store.load(run)) {
+            let mut latest = events.iter().rev();
+            let ending = latest.find(|event| event.kind == "run.completed");
+            // A CI that was not watched was skipped.
+            let ci = latest.find(|event| event.stage.as_deref() == Some("ci"));
+            let ci_green = ci.is_some_and(|event| event.kind == "stage.completed");
+            let detail = ending.and_then(|event| event.payload["reason"].as_str());
+            let recommended = crate::pipeline::recommendation(detail);
+            let said = recommended.map_or(why.to_string(), |said| format!("{said}; {why}"));
+            return crate::pipeline::announce_review(
+                &settings,
+                repo,
+                &record,
+                &url,
+                ci_green,
+                Some(&said),
+            );
+        }
         let ending = match orq_orchestrator::summarize_run(&events).phase {
             orq_orchestrator::RunPhase::Failed => "failed",
             _ => "blocked",
