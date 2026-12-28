@@ -4750,6 +4750,12 @@ struct DeliveryAgents {
 }
 
 impl orq_orchestrator::DeliveryReviewer for DeliveryAgents {
+    fn reviews(&mut self, commit: &str) {
+        if let Ok(reviewer) = &mut self.reviewer {
+            reviewer.reviews(commit);
+        }
+    }
+
     fn review(&mut self, prompt: &str) -> Result<orq_orchestrator::ReviewerAnswer, String> {
         self.reviewer
             .as_mut()
@@ -4775,13 +4781,14 @@ fn delivery_reviewer(
     if !orq_agents::only_reviews(&model.harness) {
         return Ok(Box::new(delivery_agent(record, "reviewer", model)?));
     }
-    Ok(Box::new(orq_orchestrator::AgyDeliveryReviewer {
-        agent: reviewer_agent("reviewer", model)?,
-        cwd: record.worktree.clone(),
-        files: orq_orchestrator::delivery_review_files(store, &record.run_id)
-            .map_err(|err| format!("cannot find the files of the review: {err:?}"))?,
-        timeout: DELIVERY_REVIEW_TIMEOUT,
-    }))
+    let files = orq_orchestrator::delivery_review_files(store, &record.run_id)
+        .map_err(|err| format!("cannot find the files of the review: {err:?}"))?;
+    Ok(Box::new(orq_orchestrator::AgyDeliveryReviewer::new(
+        reviewer_agent("reviewer", model)?,
+        record.worktree.clone(),
+        files,
+        DELIVERY_REVIEW_TIMEOUT,
+    )))
 }
 
 /// `model` as an agent of the delivery review, called `role` when it cannot be started: read-only,

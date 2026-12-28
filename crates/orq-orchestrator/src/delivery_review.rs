@@ -389,6 +389,9 @@ impl TokenUsage {
 
 /// The agent that reviews a delivery: given the prompt, its answer, or why there is none.
 pub trait DeliveryReviewer {
+    /// Told before a review which commit it is of, the head of its diff: the worktree may move on.
+    fn reviews(&mut self, _commit: &str) {}
+
     fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String>;
 
     /// The answer of the second agent, asked to judge the review's "fix now" findings, or why there
@@ -1446,6 +1449,7 @@ pub fn run_delivery_review(
             let sections = input_sections(request, &input);
             let sections = bounded_sections(store, run_id, INPUT_FILE, sections)?;
             let asked = prompt(&record, &diff, &input, &sections);
+            reviewer.reviews(&diff.head_sha);
             let (first, used) = ask(reviewer, &asked);
             let review = match first {
                 Err(Unanswered::Invalid(why)) => {

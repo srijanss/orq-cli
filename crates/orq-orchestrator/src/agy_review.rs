@@ -11,19 +11,24 @@ use crate::delivery_review::{DeliveryReviewer, ReviewerAgent, ReviewerAnswer, To
 
 /// `agy` as the delivery reviewer. It sees a copy of the committed files in the place of the checkout.
 pub struct AgyDeliveryReviewer {
-    pub agent: ReviewerAgent,
-    /// The run's worktree.
-    pub cwd: PathBuf,
-    /// What it can read besides: the run's files that its prompt names. One that is missing is left out.
-    pub files: Vec<PathBuf>,
-    /// For all of a review, with what is tried again.
-    pub timeout: Duration,
+    agent: ReviewerAgent,
+    cwd: PathBuf,
+    files: Vec<PathBuf>,
+    timeout: Duration,
+    /// Whose files it sees, once it is told.
+    commit: Option<String>,
 }
 
 impl DeliveryReviewer for AgyDeliveryReviewer {
+    fn reviews(&mut self, commit: &str) {
+        self.commit = Some(commit.to_string());
+    }
+
     fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
         let deadline = Instant::now() + self.timeout;
-        let lock = AgyLock::of_commit(&self.agent.program, &self.cwd, "HEAD", &self.files)?;
+        let commit = self.commit.as_deref();
+        let commit = commit.ok_or("the delivery reviewer was not told which commit to review")?;
+        let lock = AgyLock::of_commit(&self.agent.program, &self.cwd, commit, &self.files)?;
         let argv = self.argv(&lock.agy);
         let left = || deadline.saturating_duration_since(Instant::now());
         let mut waits = RETRY_WAITS.into_iter();
@@ -73,6 +78,18 @@ enum Failure {
 }
 
 impl AgyDeliveryReviewer {
+    /// `agent` in the run's worktree `cwd`. It can also read `files`, the run's files that its prompt names;
+    /// one that is missing is left out. `timeout` is for all of a review, with what is tried again.
+    pub fn new(agent: ReviewerAgent, cwd: PathBuf, files: Vec<PathBuf>, timeout: Duration) -> Self {
+        AgyDeliveryReviewer {
+            agent,
+            cwd,
+            files,
+            timeout,
+            commit: None,
+        }
+    }
+
     fn argv(&self, agy: &str) -> Vec<String> {
         let asked = format!(
             "Read the file {PROMPT_PATH} and do the review it asks for. Only read files; don't change \

@@ -14,9 +14,19 @@ use orq_orchestrator::{
 use orq_test_support::{in_own_process_with_env, write_executable};
 use serde_json::{json, Value};
 
-use crate::support::{commit_all, init_repo, scratch};
+use crate::support::{commit_all, commit_file, head, init_repo, scratch};
 
 const PROMPT: &str = "Review the change.";
+
+/// Has the stand-in for the lock copy what `agy` sees in the place of the project to `seen`, and its
+/// settings to `settings`.
+const KEEP_SEEN: &str = r#"for word in "$@"; do
+from=${word#BindReadOnlyPaths=\"} from=${from%%\"*}
+case "$word" in
+BindReadOnlyPaths=*:\"$BASE/project\") cp -a "$from" "$BASE/seen";;
+BindReadOnlyPaths=*:*settings.json\") cp "$from" "$BASE/settings";;
+esac; done
+"#;
 
 /// A project, a signed-in home folder and the programs a review by `agy` starts.
 struct World {
@@ -91,19 +101,22 @@ impl World {
         fs::read_to_string(self.base.join("calls")).unwrap_or_default()
     }
 
+    /// The reviewer of the commit the project is at.
+    fn reviewer(&self, timeout: Duration) -> AgyDeliveryReviewer {
+        let agent = ReviewerAgent {
+            program: self.base.join("bin/agy"),
+            harness: "agy".to_string(),
+            model: "Gemini Neon".to_string(),
+            thinking: Some("high".to_string()),
+        };
+        let files = vec![self.base.join("run.diff"), self.base.join("missing.md")];
+        let mut reviewer = AgyDeliveryReviewer::new(agent, self.project(), files, timeout);
+        reviewer.reviews(&head(&self.project()));
+        reviewer
+    }
+
     fn review_within(&self, timeout: Duration) -> Result<ReviewerAnswer, String> {
-        AgyDeliveryReviewer {
-            agent: ReviewerAgent {
-                program: self.base.join("bin/agy"),
-                harness: "agy".to_string(),
-                model: "Gemini Neon".to_string(),
-                thinking: Some("high".to_string()),
-            },
-            cwd: self.project(),
-            files: vec![self.base.join("run.diff"), self.base.join("missing.md")],
-            timeout,
-        }
-        .review(PROMPT)
+        self.reviewer(timeout).review(PROMPT)
     }
 
     fn review(&self) -> Result<ReviewerAnswer, String> {
@@ -168,14 +181,7 @@ fn agy_reviews_a_private_copy_of_the_committed_files_in_the_lock() {
     let own = json!({"theme": "dark", "hooks": {"a": 1}, "mcpServers": {"b": 1}});
     fs::write(&settings, own.to_string()).unwrap();
     world.agy_does(&format!(
-        "for word in \"$@\"; do\n\
-         from=${{word#BindReadOnlyPaths=\\\"}} from=${{from%%\\\"*}}\n\
-         case \"$word\" in\n\
-         BindReadOnlyPaths=*:\\\"$BASE/project\\\") cp -a \"$from\" \"$BASE/seen\";;\n\
-         BindReadOnlyPaths=*:*settings.json\\\") cp \"$from\" \"$BASE/settings\";;\n\
-         esac; done\n\
-         head -c {} >\"$BASE/prompt\"\n\
-         echo '{{\"response\": \"fine\"}}'",
+        "{KEEP_SEEN}head -c {} >\"$BASE/prompt\"\necho '{{\"response\": \"fine\"}}'",
         PROMPT.len()
     ));
 
@@ -245,6 +251,22 @@ fn agy_reviews_a_private_copy_of_the_committed_files_in_the_lock() {
     );
     let copies = world.base.join("home/.cache/orq/agy-projects");
     assert_eq!(files_in(&copies), ["lock"], "the copy goes with the review");
+}
+
+#[test]
+fn agy_sees_the_commit_its_diff_is_of_and_not_a_later_one() {
+    let Some(world) = World::new("agy_sees_the_commit_its_diff_is_of_and_not_a_later_one") else {
+        return;
+    };
+    world.agy_does(&format!("{KEEP_SEEN}echo '{{\"response\": \"fine\"}}'"));
+    let mut reviewer = world.reviewer(Duration::from_secs(60));
+    commit_file(&world.project(), "later.txt", "later\n", "later");
+
+    reviewer
+        .review(PROMPT)
+        .unwrap_or_else(|why| panic!("{why}"));
+
+    assert_eq!(files_in(&world.base.join("seen")), ["a.txt"]);
 }
 
 #[test]
