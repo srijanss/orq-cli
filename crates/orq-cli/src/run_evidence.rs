@@ -23,23 +23,15 @@ pub(crate) fn review_from_ledger(worktree: &Path, base: &str) -> Option<Value> {
     })
 }
 
-/// [`review_from_ledger`] asking `check` whether one commit is an ancestor of another. Rounds of
-/// one review share their ends, so each distinct pair is asked about once.
+/// [`review_from_ledger`] asking `check` whether one commit is an ancestor of another.
 fn review_from_ledger_with(
     worktree: &Path,
     base: &str,
-    mut check: impl FnMut(&str, &str) -> bool,
+    check: impl FnMut(&str, &str) -> bool,
 ) -> Option<Value> {
     let rounds = read_object(&worktree.join(ROUNDS_FILE))?;
     let open = read_object(&worktree.join(FINDINGS_FILE));
-    let mut known: std::collections::HashMap<(String, String), bool> =
-        std::collections::HashMap::new();
-    let mut is_ancestor = |ancestor: &str, descendant: &str| {
-        *known
-            .entry((ancestor.to_string(), descendant.to_string()))
-            .or_insert_with(|| check(ancestor, descendant))
-    };
-    let mut kept = own_rounds(&rounds, base, &mut is_ancestor);
+    let mut kept = own_rounds(&rounds, base, |_| true, check);
     kept.sort_by_key(|(_, round)| {
         (
             round
@@ -70,13 +62,22 @@ fn review_from_ledger_with(
     Some(json!({"schema_version": 1, "head_sha": last_head, "outcome": null, "rounds": rounds}))
 }
 
-/// The rounds of the ledger that reviewed the run's own commits (made on top of `base`), each with its
-/// review scope.
+/// The `wanted` rounds of the ledger that reviewed the run's own commits (made on top of `base`), each
+/// with its review scope. Rounds of one review share their ends, so `check` is asked about each distinct
+/// pair of commits once, and only about those of a wanted round.
 fn own_rounds<'a>(
     rounds: &'a Map<String, Value>,
     base: &str,
-    is_ancestor: &mut impl FnMut(&str, &str) -> bool,
+    wanted: impl Fn(&Map<String, Value>) -> bool,
+    mut check: impl FnMut(&str, &str) -> bool,
 ) -> Vec<(&'a str, &'a Map<String, Value>)> {
+    let mut known: std::collections::HashMap<(String, String), bool> =
+        std::collections::HashMap::new();
+    let mut is_ancestor = |ancestor: &str, descendant: &str| {
+        *known
+            .entry((ancestor.to_string(), descendant.to_string()))
+            .or_insert_with(|| check(ancestor, descendant))
+    };
     let mut kept: Vec<(&str, &Map<String, Value>)> = Vec::new();
     for (scope, scope_rounds) in rounds {
         for round in scope_rounds
@@ -84,6 +85,7 @@ fn own_rounds<'a>(
             .into_iter()
             .flatten()
             .filter_map(Value::as_object)
+            .filter(|round| wanted(round))
         {
             let (Some(start), Some(reviewed)) = (
                 round.get("start").and_then(Value::as_str),
@@ -105,17 +107,29 @@ fn own_rounds<'a>(
 
 /// How many of the run's review rounds recorded in `worktree` were done by `model` on `harness`.
 pub(crate) fn rounds_done_by(worktree: &Path, base: &str, harness: &str, model: &str) -> usize {
+    rounds_done_by_with(worktree, base, harness, model, |ancestor, descendant| {
+        is_ancestor(worktree, ancestor, descendant)
+    })
+}
+
+/// [`rounds_done_by`] asking `check` whether one commit is an ancestor of another.
+fn rounds_done_by_with(
+    worktree: &Path,
+    base: &str,
+    harness: &str,
+    model: &str,
+    check: impl FnMut(&str, &str) -> bool,
+) -> usize {
     let Some(rounds) = read_object(&worktree.join(ROUNDS_FILE)) else {
         return 0;
     };
-    let mut check = |ancestor: &str, descendant: &str| is_ancestor(worktree, ancestor, descendant);
     let named = |round: &Map<String, Value>, key: &str, name: &str| {
         round.get(key).and_then(Value::as_str) == Some(name)
     };
-    own_rounds(&rounds, base, &mut check)
-        .into_iter()
-        .filter(|(_, round)| named(round, "reviewer", harness) && named(round, "model", model))
-        .count()
+    let wanted = |round: &Map<String, Value>| {
+        named(round, "reviewer", harness) && named(round, "model", model)
+    };
+    own_rounds(&rounds, base, wanted, check).len()
 }
 
 /// The latest report build of a run to start, shared by that run's builds, and the lock their
@@ -555,6 +569,51 @@ mod tests {
             asked,
             vec![(base.clone(), base.clone()), (base.clone(), head.clone())]
         );
+    }
+
+    /// Counting the rounds of one reviewer asks git about that reviewer's rounds only, and about each
+    /// distinct pair of commits once. A round of commits that are not the run's is not counted.
+    #[test]
+    fn counting_a_reviewers_rounds_asks_git_only_about_its_own_and_once_per_pair() {
+        let repo = GitFixture::new();
+        let older = commit(&repo, "older");
+        let base = commit(&repo, "base");
+        let first = commit(&repo, "first");
+        let second = commit(&repo, "second");
+        let by = |reviewer: &str, model: &str, start: &str, head: &str| {
+            let mut round = round(start, head, 1, &[]);
+            round["reviewer"] = json!(reviewer);
+            round["model"] = json!(model);
+            round
+        };
+        let rounds = json!({format!("review:{base}"): [
+            by("pi", "m", &base, &first),
+            by("agy", "other", &base, &first),
+            by("agy", "m", &older, &base),
+            by("agy", "m", &base, &second),
+            by("agy", "m", &base, &second),
+        ]});
+        ledger(&repo, rounds, json!({}));
+
+        for (reviewer, count, pairs) in [
+            (
+                "agy",
+                2,
+                vec![(&base, &older), (&base, &base), (&base, &second)],
+            ),
+            ("claude", 0, vec![]),
+        ] {
+            let mut asked: Vec<(String, String)> = Vec::new();
+            let check = |ancestor: &str, descendant: &str| {
+                asked.push((ancestor.to_string(), descendant.to_string()));
+                is_ancestor(repo.root(), ancestor, descendant)
+            };
+            let counted = rounds_done_by_with(repo.root(), &base, reviewer, "m", check);
+
+            assert_eq!(counted, count, "{reviewer}");
+            let asked: Vec<_> = asked.iter().map(|(a, b)| (a, b)).collect();
+            assert_eq!(asked, pairs, "{reviewer}");
+        }
     }
 
     /// A rebase rewrites the commits the session reviewed, so the pushed head no longer holds them.
