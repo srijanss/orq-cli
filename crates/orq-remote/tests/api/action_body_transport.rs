@@ -8,7 +8,8 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use orq_core::remote_inbox::{
-    ProjectsProvider, RemoteConfig, RunControl, RunControlOutcome, MAX_ACTION_BODY,
+    action_body_cap, FeatureInput, FeatureSave, PlanRequest, PlanStart, ProjectsProvider,
+    QueueChange, RemoteConfig, RunControl, RunControlOutcome, MAX_ACTION_BODY,
 };
 use orq_remote::{Server, ServerState};
 
@@ -21,6 +22,43 @@ struct Fake {
 impl ProjectsProvider for Fake {
     fn projects(&self) -> Result<serde_json::Value, String> {
         Ok(serde_json::json!([]))
+    }
+
+    fn resume_with_answer(
+        &self,
+        _id: &str,
+        run: &str,
+        _answer: &str,
+    ) -> Result<RunControlOutcome, String> {
+        self.asked.lock().unwrap().push(run.to_string());
+        Ok(RunControlOutcome::Done(run.into()))
+    }
+
+    fn change_queue(&self, id: &str, _change: &QueueChange) -> Result<RunControlOutcome, String> {
+        self.asked.lock().unwrap().push(id.to_string());
+        Ok(RunControlOutcome::Done(id.into()))
+    }
+
+    fn setting_options(&self) -> Result<Option<serde_json::Value>, String> {
+        Ok(Some(serde_json::json!([
+            {"harness": "claude", "models": ["haiku"]}
+        ])))
+    }
+
+    fn start_plan(&self, id: &str, _request: &PlanRequest) -> Result<PlanStart, String> {
+        self.asked.lock().unwrap().push(id.to_string());
+        Ok(PlanStart::Started("r-2".into()))
+    }
+
+    fn save_feature(
+        &self,
+        id: &str,
+        _feature: Option<&str>,
+        _fields: &FeatureInput,
+        _version: Option<&str>,
+    ) -> Result<FeatureSave, String> {
+        self.asked.lock().unwrap().push(id.to_string());
+        Ok(FeatureSave::Saved)
     }
 
     fn control_run(
@@ -89,6 +127,73 @@ fn send_partly(addr: SocketAddr, method: &str, extra: &str, sent: &[u8]) -> Stri
         .next()
         .unwrap_or("")
         .to_string()
+}
+
+#[test]
+fn test_acceptance_a_long_request_reaches_each_action_that_takes_one() {
+    let (server, asked) = start();
+    // The longest answer or notes there may be, at the most bytes a character takes.
+    let longest = "🦀".repeat(8000);
+    let description = "d".repeat(6000);
+    let cases = [
+        (
+            "/api/projects/p-1/runs/r-1/resume",
+            serde_json::json!({ "answer": longest }),
+            202,
+        ),
+        (
+            "/api/projects/p-1/queue",
+            serde_json::json!({ "action": "resume", "run": "r-1", "answer": longest }),
+            200,
+        ),
+        (
+            "/api/projects/p-1/features/f/draft-with-claude",
+            serde_json::json!({ "notes": longest }),
+            200,
+        ),
+        (
+            "/api/projects/p-1/features",
+            serde_json::json!({ "fields": { "name": "f", "description": description } }),
+            200,
+        ),
+        (
+            "/api/projects/p-1/features/f",
+            serde_json::json!({ "fields": { "description": description }, "version": "v1" }),
+            200,
+        ),
+    ];
+    for (path, sent, expected) in &cases {
+        let sent = serde_json::to_vec(sent).unwrap();
+        assert!(sent.len() > MAX_ACTION_BODY, "{path}");
+        let before = asked.lock().unwrap().len();
+        let (status, body) = post(server.addr(), path, &sent);
+        assert!(
+            status.contains(&format!(" {expected} ")),
+            "{path}: {status} {body}"
+        );
+        assert_eq!(asked.lock().unwrap().len(), before + 1, "{path}");
+    }
+}
+
+#[test]
+fn a_resume_is_read_up_to_its_own_cap_and_refused_over_it() {
+    let (server, asked) = start();
+    let resume = "/api/projects/p-1/runs/r-1/resume";
+    let cap = action_body_cap(resume);
+    assert!(cap > MAX_ACTION_BODY, "{cap}");
+    let answer = br#"{"answer":"go on"}"#;
+
+    let mut at_cap = vec![b' '; cap - answer.len()];
+    at_cap.extend_from_slice(answer);
+    let (status, body) = post(server.addr(), resume, &at_cap);
+    assert!(status.contains(" 202 "), "{status} {body}");
+
+    let mut over = vec![b' '];
+    over.extend_from_slice(&at_cap);
+    let (status, body) = post(server.addr(), resume, &over);
+    assert!(status.contains(" 413 "), "{status}");
+    assert!(body.contains("the request body is too large"), "{body}");
+    assert_eq!(asked.lock().unwrap().len(), 1);
 }
 
 #[test]

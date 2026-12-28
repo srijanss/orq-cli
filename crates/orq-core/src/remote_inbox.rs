@@ -1002,7 +1002,7 @@ pub fn handle_with(
     )
 }
 
-/// The most an action's request body may hold; the transport reads no more than this.
+/// The most an action's request body may hold, unless [`action_body_cap`] gives that action more.
 pub const MAX_ACTION_BODY: usize = 4096;
 
 /// Like [`handle_with`], with the request's body, which only the action routes look at.
@@ -1142,11 +1142,24 @@ pub fn action_body_deadline() -> std::time::Duration {
     crate::test_timing::shortened("ORQ_TEST_ACTION_BODY_DEADLINE_MS", ACTION_BODY_DEADLINE)
 }
 
-/// The most bytes an action on `path` takes in its body.
+/// The most bytes an action on `path` takes in its body: what the transport reads and, for an action that
+/// takes more than [`MAX_ACTION_BODY`], what its handler allows.
 pub fn action_body_cap(path: &str) -> usize {
+    // A Resume's answer at its longest, with every character four bytes.
+    const MAX_ANSWER_BODY: usize = MAX_ACTION_BODY + 4 * MAX_QUEUED_ANSWER;
     if path == "/api/storage/worktrees/delete-merged" {
         MAX_MERGED_BODY
     } else if path == "/api/todo" || path.starts_with("/api/todo/") {
+        MAX_TODO_BODY
+    } else if matches!(run_control_target(path), Some((_, _, RunControl::Resume)))
+        || project_target(path, "queue").is_some()
+    {
+        MAX_ANSWER_BODY
+    } else if project_target(path, "features").is_some()
+        // `features/archive` has a path of a feature's shape and takes next to nothing.
+        || feature_path(path).is_some_and(|(_, feature)| feature != "archive")
+        || feature_target(path, PLAN_LEAF).is_some()
+    {
         MAX_TODO_BODY
     } else {
         MAX_ACTION_BODY
@@ -2042,13 +2055,14 @@ fn feature_path(path: &str) -> Option<(&str, &str)> {
 fn feature_save_body(
     body: &[u8],
     feature: Option<&str>,
+    max: usize,
 ) -> Result<(FeatureInput, Option<String>), Response> {
     // An add may say which investigate run suggested it (`from_run`), which makes it ask for a step-up.
     let allowed: &[&str] = match feature {
         None => &["fields", "version", "from_run"],
         Some(_) => &["fields", "version"],
     };
-    if let Some(refusal) = body_refusal(body, allowed) {
+    if let Some(refusal) = body_refusal_within(body, allowed, max) {
         return Err(refusal);
     }
     let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(body) else {
@@ -2843,6 +2857,7 @@ fn plan_from_draft(
     id: &str,
     feature: &str,
     body: &[u8],
+    max: usize,
 ) -> Response {
     use crate::remote_audit::{record, Attempt, Outcome};
     let now = std::time::SystemTime::now()
@@ -2873,7 +2888,7 @@ fn plan_from_draft(
         );
         return error(404, "not found");
     }
-    let fields = match body_object(body, MAX_TODO_BODY) {
+    let fields = match body_object(body, max) {
         Ok(sent)
             if sent
                 .keys()
@@ -2996,6 +3011,7 @@ fn save_feature(
     id: &str,
     feature: Option<&str>,
     body: &[u8],
+    max: usize,
 ) -> Response {
     use crate::remote_audit::{record, Attempt, Outcome};
     let now = std::time::SystemTime::now()
@@ -3032,7 +3048,7 @@ fn save_feature(
         audit(Outcome::Refused, &named(feature, "remote actions are off"));
         return error(404, "not found");
     }
-    let (input, version) = match feature_save_body(body, feature) {
+    let (input, version) = match feature_save_body(body, feature, max) {
         Ok(parsed) => parsed,
         Err(refusal) => {
             audit(Outcome::Refused, &named(feature, "bad request body"));
@@ -3077,6 +3093,7 @@ fn control_run(
     run: &str,
     control: RunControl,
     body: &[u8],
+    max: usize,
 ) -> Response {
     use crate::remote_audit::{record, Attempt, Outcome};
     let now = std::time::SystemTime::now()
@@ -3114,9 +3131,7 @@ fn control_run(
     }
     // Only a Resume takes a body: the person's answer, which can be longer than another action's body.
     let refusal = match control {
-        RunControl::Resume => {
-            body_refusal_within(body, &["answer"], MAX_ACTION_BODY + 4 * MAX_QUEUED_ANSWER)
-        }
+        RunControl::Resume => body_refusal_within(body, &["answer"], max),
         _ => body_refusal(body, &[]),
     };
     let fields = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
@@ -3908,6 +3923,7 @@ fn change_queue(
     id: &str,
     leaf: &str,
     body: &[u8],
+    max: usize,
 ) -> Response {
     use crate::remote_audit::{record, Attempt, Outcome};
     let now = std::time::SystemTime::now()
@@ -3945,9 +3961,7 @@ fn change_queue(
         "reorder" => &["order"],
         _ => &[],
     };
-    // A queued Resume's answer can be longer than another action's body.
-    if let Some(refusal) = body_refusal_within(body, keys, MAX_ACTION_BODY + 4 * MAX_QUEUED_ANSWER)
-    {
+    if let Some(refusal) = body_refusal_within(body, keys, max) {
         audit(Outcome::Refused, "bad request body");
         return refusal;
     }
@@ -4944,7 +4958,15 @@ fn route(
         .then(|| run_control_target(path))
         .flatten()
     {
-        return control_run(roots, provider, id, run, control, body);
+        return control_run(
+            roots,
+            provider,
+            id,
+            run,
+            control,
+            body,
+            action_body_cap(path),
+        );
     }
     if let Some((scope, run, action)) = (request.method == "POST")
         .then(|| review_action_target(path))
@@ -4997,13 +5019,20 @@ fn route(
         .then(|| project_target(path, "features"))
         .flatten()
     {
-        return save_feature(roots, provider, id, None, body);
+        return save_feature(roots, provider, id, None, body, action_body_cap(path));
     }
     if let Some((id, feature)) = (request.method == "POST")
         .then(|| feature_path(path))
         .flatten()
     {
-        return save_feature(roots, provider, id, Some(feature), body);
+        return save_feature(
+            roots,
+            provider,
+            id,
+            Some(feature),
+            body,
+            action_body_cap(path),
+        );
     }
     if path == "/api/storage/worktrees/delete-merged" && request.method == "POST" {
         return delete_merged_worktrees(roots, provider, body);
@@ -5042,7 +5071,7 @@ fn route(
         .then(|| queue_target(path))
         .flatten()
     {
-        return change_queue(roots, provider, id, leaf, body);
+        return change_queue(roots, provider, id, leaf, body, action_body_cap(path));
     }
     if let Some(id) = (request.method == "POST")
         .then(|| project_target(path, "pull"))
@@ -5066,7 +5095,7 @@ fn route(
         .then(|| feature_target(path, PLAN_LEAF))
         .flatten()
     {
-        return plan_from_draft(roots, provider, id, feature, body);
+        return plan_from_draft(roots, provider, id, feature, body, action_body_cap(path));
     }
     if let Some((id, run)) = (request.method == "POST")
         .then(|| run_target(path, "plan-replace"))
