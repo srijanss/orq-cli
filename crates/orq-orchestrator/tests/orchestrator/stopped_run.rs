@@ -4,11 +4,13 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
     advise_next, auto_resumes, claim_resume, held_stop, held_stops, hold_stop, leave_stopped,
     owner_resumes, reconcile_interrupted, record_auto_resume_failed, record_auto_resumed,
     record_launch, record_run_completed, release_stop, request_advice, request_pause,
-    stopped_run_step, withhold_stop, RunRecord, StopLook, StopStep, LEFT_STOPPED,
+    stopped_run_step, withhold_stop, RunRecord, StopLook, StopStep, DELIVERY_REVIEW_FILE,
+    LEFT_STOPPED,
 };
 use serde_json::{json, Value};
 
@@ -56,7 +58,13 @@ fn advised(w: &World, run: &str, mut adviser: FakeAdviser) {
 fn step_of(w: &World, run: &str, later: u64, on: bool) -> StopStep {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let now = now.as_secs() + later;
-    look_at(w, run, StopLook { on, now, since: 0 })
+    let look = StopLook {
+        resumes: on,
+        sends_back: false,
+        now,
+        since: 0,
+    };
+    look_at(w, run, look)
 }
 
 fn look_at(w: &World, run: &str, look: StopLook) -> StopStep {
@@ -243,7 +251,8 @@ fn a_server_that_restarts_puts_the_end_of_a_stops_wait_off_only_a_little() {
             w,
             "run-1",
             StopLook {
-                on: true,
+                resumes: true,
+                sends_back: false,
                 now,
                 since,
             },
@@ -251,6 +260,41 @@ fn a_server_that_restarts_puts_the_end_of_a_stops_wait_off_only_a_little() {
         let stays = matches!(step, StopStep::Stay { .. });
         assert_eq!(stays, left, "{ago} s ago, up for {up} s: {step:?}");
     }
+}
+
+#[test]
+fn a_finished_run_goes_by_the_setting_for_finished_runs_and_not_by_that_for_stopped_ones() {
+    let w = repo_world("orq-stopped-run", "finished", Delivery::Review);
+    let review = json!({
+        "status": "reviewed",
+        "review": {"findings": [{"action": "fix now", "problem": "orders are lost"}]},
+        "second_look": {"answers": [{"finding": 0, "answer": "worth fixing", "reason": "seen"}]},
+    });
+    let review = serde_json::to_vec(&review).unwrap();
+    w.store
+        .write_run_file("run-1", DELIVERY_REVIEW_FILE, &review)
+        .unwrap();
+    hold_stop(&w.store, "run-1", true).unwrap();
+    let record = w.store.load("run-1").unwrap();
+    record_run_completed(&w.store, &record, "review_ready", None).unwrap();
+    let step = |resumes: bool| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let look = StopLook {
+            resumes,
+            sends_back: !resumes,
+            now: now.as_secs(),
+            since: 0,
+        };
+        look_at(&w, "run-1", look)
+    };
+
+    assert!(matches!(step(false), StopStep::SendBack { findings, .. } if findings == [0]));
+
+    let StopStep::Stay { ending, why } = step(true) else {
+        panic!("it is not left to its owner");
+    };
+    leave_stopped(&w.store, "run-1", &ending, &why).unwrap();
+    assert!(matches!(step(true), StopStep::Tell { finished: true, .. }));
 }
 
 /// The run is blocked and orq claimed the resume its advice is for.
@@ -326,10 +370,15 @@ fn a_stop_is_held_until_its_owner_was_told_also_that_of_a_run_whose_process_died
     let left = w.store.events("run-1").unwrap();
     let left: Vec<_> = left.iter().filter(|e| e.kind == LEFT_STOPPED).collect();
     assert_eq!(left.len(), 1);
-    let StopStep::Tell { event_id, reason } = step(&w) else {
+    let StopStep::Tell {
+        event_id,
+        reason,
+        finished,
+    } = step(&w)
+    else {
         panic!("the owner is not told");
     };
-    assert_eq!(event_id, left[0].event_id);
+    assert_eq!((event_id, finished), (left[0].event_id.clone(), false));
     assert!(reason.contains(&why) && reason.contains("4242"), "{reason}");
     let held = held_stops(&w.store).unwrap();
     assert_eq!(held.len(), 1);

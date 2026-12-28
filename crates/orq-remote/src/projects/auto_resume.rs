@@ -7,17 +7,19 @@
 //! The owner is not told of a stop while it is held ([`StoreProjects::keeps_back`]).
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use orq_core::project_settings::ProjectSettings;
 use orq_core::redact::redact;
 use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle, LOCAL_PROVIDER};
 use orq_core::storage::StorageRoots;
 use orq_orchestrator::{
-    auto_resumes, claim_resume, claim_send_back, held_stop, held_stops, hold_stop, is_finished,
-    leave_stopped, owner_resumes, record_auto_resume_failed, record_auto_resumed, release_stop,
+    auto_resumes, claim_resume, claim_send_back, held_stop, held_stops, hold_stop, leave_stopped,
+    owner_resumes, record_auto_resume_failed, record_auto_resumed, release_stop,
     resuming_by_itself, stopped_run_step, withhold_stop, AutoResume, Event, HeldStop, RunStore,
     StopLook, StopStep, StoreError, LEFT_FOR_REVIEW, LEFT_STOPPED,
 };
@@ -128,14 +130,15 @@ impl StoreProjects {
             Err(StoreError::NotFound(_)) => None,
             Err(error) => return Err(failed(error)),
         };
-        let finished = is_finished(look.store, run).map_err(failed)?;
         // Whether the project asks for it; one that cannot be read may, but its run is not resumed.
         let settings = project
             .ok_or_else(|| "this server does not see its project".to_string())
-            .and_then(|project| Ok((project, self.goes_on_by_itself(project, finished)?)));
+            .and_then(|project| Ok((project, self.settings_at(&project.path)?)));
         let step = |stop: &HeldStop| -> Result<StopStep, String> {
+            let settings = settings.as_ref().ok().map(|(_, settings)| settings);
             let now = StopLook {
-                on: settings.as_ref().map_or(true, |(_, on)| *on),
+                resumes: settings.is_none_or(|s| s.resume_stopped_runs),
+                sends_back: settings.is_none_or(|s| s.send_back_finished_runs),
                 now: unix_seconds(look.now),
                 since: unix_seconds(self.serving_since),
             };
@@ -183,7 +186,11 @@ impl StoreProjects {
                 let project = settings.as_ref().map_err(String::clone)?.0;
                 self.resume_by_itself(look.store, project, run, claim)?
             }
-            StopStep::Tell { event_id, reason } => {
+            StopStep::Tell {
+                event_id,
+                reason,
+                finished,
+            } => {
                 let kind = if finished { "review" } else { "failed" };
                 return self.tell_of_stop(look.store, stop, project, kind, &event_id, &reason);
             }
@@ -288,15 +295,10 @@ impl StoreProjects {
         Ok(reached)
     }
 
-    /// Whether `project` has its stopped runs resumed by themselves; its `finished` runs, sent back.
-    fn goes_on_by_itself(&self, project: &Project, finished: bool) -> Result<bool, String> {
-        let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
-        let settings = self.settings_of_git(&git)?;
-        Ok(if finished {
-            settings.send_back_finished_runs
-        } else {
-            settings.resume_stopped_runs
-        })
+    /// The settings of the project at `path`.
+    fn settings_at(&self, path: &Path) -> Result<ProjectSettings, String> {
+        let git = orq_git::resolve_project(path).map_err(|error| format!("{error:?}"))?;
+        self.settings_of_git(&git)
     }
 
     /// Whether the owner is not to be told of the stop a run of project `id` recorded in `event`: orq may still

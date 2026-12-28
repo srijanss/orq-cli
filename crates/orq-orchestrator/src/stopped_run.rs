@@ -73,8 +73,10 @@ pub struct HeldStop {
 /// How things stand when a held stop is looked at.
 #[derive(Debug, Clone, Copy)]
 pub struct StopLook {
-    /// Whether the project resumes stopped runs by itself; for a finished run, whether it sends those back.
-    pub on: bool,
+    /// Whether the project resumes stopped runs by itself.
+    pub resumes: bool,
+    /// Whether the project sends finished runs back by itself.
+    pub sends_back: bool,
     /// Unix seconds.
     pub now: u64,
     /// When the server started, in Unix seconds: no advice was given before that.
@@ -100,8 +102,13 @@ pub enum StopStep {
     },
     /// Leave the run stopped at `ending`, because of `why` ([`leave_stopped`]).
     Stay { ending: String, why: String },
-    /// It was left stopped by the event `event_id`: tell its owner the `reason`, then let go of the stop.
-    Tell { event_id: String, reason: String },
+    /// It was left stopped, or `finished`, by the event `event_id`: tell its owner the `reason`, then let go of
+    /// the stop.
+    Tell {
+        event_id: String,
+        reason: String,
+        finished: bool,
+    },
 }
 
 /// Holds the stop `run_id` is about to end with. `withheld` when its owner is not told of it now.
@@ -220,6 +227,7 @@ pub fn stopped_run_step(
         return Ok(StopStep::Tell {
             event_id: left.event_id.clone(),
             reason: left.payload["reason"].as_str().unwrap_or_default().into(),
+            finished: left.kind == LEFT_FOR_REVIEW,
         });
     }
     let stay = |why: String| {
@@ -228,10 +236,14 @@ pub fn stopped_run_step(
             why,
         })
     };
-    let (doing, done) = if finished {
-        ("sending finished runs back", "send it back")
+    let (on, doing, done) = if finished {
+        (
+            look.sends_back,
+            "sending finished runs back",
+            "send it back",
+        )
     } else {
-        ("resuming stopped runs", "resume it")
+        (look.resumes, "resuming stopped runs", "resume it")
     };
     let claims = claims(&events);
     if let Some(claim) = claims.iter().find(|claim| claim.ending == ending.event_id) {
@@ -250,7 +262,7 @@ pub fn stopped_run_step(
         }
         return stay("your resume of it did not start".to_string());
     }
-    if !look.on {
+    if !on {
         return if held.withheld {
             stay(format!("{doing} by itself was turned off"))
         } else {
