@@ -17,7 +17,7 @@ struct Fake {
     saved: RefCell<Vec<(String, u64, ProjectSettings)>>,
     options: Result<Option<Value>, String>,
     /// The project's settings as they are read.
-    stored: Option<Value>,
+    stored: Result<Option<Value>, String>,
     /// The backup reviewer saved earlier.
     backup: Result<Option<ProjectAgent>, String>,
 }
@@ -32,7 +32,7 @@ impl ProjectsProvider for Fake {
     }
 
     fn project_settings(&self, _id: &str) -> Result<Option<Value>, String> {
-        Ok(self.stored.clone())
+        self.stored.clone()
     }
 
     fn stored_backup_reviewer(&self, _id: &str) -> Result<Option<ProjectAgent>, String> {
@@ -80,7 +80,7 @@ fn fake() -> Fake {
         options: Ok(Some(
             json!([{"harness": "claude", "models": ["opus", "sonnet"], "efforts": ["low", "high"]}, {"harness": "pi", "models": ["kimi"]}]),
         )),
-        stored: None,
+        stored: Ok(None),
         backup: Ok(None),
     }
 }
@@ -294,7 +294,7 @@ fn only_an_offered_harness_model_and_effort_are_saved_and_a_reset_needs_no_optio
     let none = Fake {
         saved: RefCell::new(Vec::new()),
         options: Ok(None),
-        stored: None,
+        stored: Ok(None),
         backup: Ok(None),
     };
     assert_eq!(
@@ -310,7 +310,7 @@ fn only_an_offered_harness_model_and_effort_are_saved_and_a_reset_needs_no_optio
     let failing = Fake {
         saved: RefCell::new(Vec::new()),
         options: Err("cannot run /usr/bin/pi".into()),
-        stored: None,
+        stored: Ok(None),
         backup: Ok(None),
     };
     assert_eq!(
@@ -341,7 +341,9 @@ fn a_backup_reviewer_is_saved_unless_it_is_not_offered_or_is_the_reviewer_itself
     });
     let mut fake = Fake {
         // What a run uses when the project names no reviewer.
-        stored: Some(json!({"reviewer": {"project": null, "fallback": kimi}})),
+        stored: Ok(Some(
+            json!({"reviewer": {"project": null, "fallback": kimi}}),
+        )),
         backup: Ok(stored.clone()),
         ..fake()
     };
@@ -379,15 +381,17 @@ fn a_backup_reviewer_is_saved_unless_it_is_not_offered_or_is_the_reviewer_itself
     for body in [with(&kimi, &opus), kept, with(&kimi, &json!(null))] {
         assert_eq!(save(&roots, &fake, "alpha", body.clone()).0, 200, "{body}");
     }
+    let unreadable = json!({"error": "the project's settings could not be read"});
     // One that cannot be read is not taken for none, which would remove it.
     fake.backup = Err("cannot read orq.db".into());
     assert_eq!(
         save(&roots, &fake, "alpha", whole()),
-        (
-            500,
-            json!({"error": "the project's settings could not be read"})
-        )
+        (500, unreadable.clone())
     );
+    // Nor is a backup saved when the reviewer it must differ from cannot be read.
+    fake.stored = Err("cannot read orq.db".into());
+    let named = with(&json!(null), &opus);
+    assert_eq!(save(&roots, &fake, "alpha", named), (500, unreadable));
     let saved = fake.saved.into_inner();
     let backups: Vec<_> = saved.into_iter().map(|s| s.2.backup_reviewer).collect();
     assert_eq!(backups, [stored.clone(), stored, None]);
