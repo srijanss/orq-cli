@@ -274,8 +274,9 @@ fn pi_model_listing(program: &Path, timeout: std::time::Duration) -> Option<Stri
 
 /// The executable for `harness`: a bare name found on PATH, never a path.
 /// The harnesses `find` locates and the models each offers: claude lists no models, so its
-/// aliases are offered (haiku for Draft with orq's default); pi and agy are asked for their lists, and
-/// agy only where its lock works. The web chooses from this.
+/// aliases are offered (haiku for Draft with orq's default); pi and agy are asked for their lists.
+/// One without models can't be chosen and is asked again the next time: pi that gave no list, or agy
+/// where its lock doesn't work. The web chooses from this.
 fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<String>)> {
     let mut options = Vec::new();
     if find("claude").is_some() {
@@ -296,10 +297,11 @@ fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<Str
             Some(refused) => Err(refused),
             None => orq_orchestrator::agy_models(&program),
         };
-        match models {
-            Ok(models) => options.push(("agy".to_string(), models)),
-            Err(why) => eprintln!("orq: agy is not offered as a reviewer: {}", printable(&why)),
-        }
+        let models = models.unwrap_or_else(|why| {
+            eprintln!("orq: agy is not offered as a reviewer: {}", printable(&why));
+            Vec::new()
+        });
+        options.push(("agy".to_string(), models));
     }
     options
 }
@@ -541,7 +543,11 @@ mod launch_tests {
         );
 
         program("systemd-run", "echo 'no user systemd here' >&2; exit 1");
-        assert!(super::agent_options(&find).is_empty());
+        // Without models it is not offered, and it is asked again the next time.
+        assert_eq!(
+            super::agent_options(&find),
+            [("agy".to_string(), Vec::new())]
+        );
     }
 
     #[test]
