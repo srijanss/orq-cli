@@ -30,11 +30,14 @@ impl World {
         let base = scratch("orq-agy-review", name);
         let path = std::env::var("PATH").unwrap();
         let path = format!("{}:{path}", base.join("bin").display());
-        let home = base.join("home");
-        let env: [(&str, &OsStr); 5] = [
+        let (home, elsewhere) = (base.join("home"), base.join("elsewhere"));
+        let env: [(&str, &OsStr); 8] = [
             ("HOME", home.as_ref()),
             ("PATH", path.as_ref()),
             ("XDG_CACHE_HOME", "".as_ref()),
+            ("XDG_CONFIG_HOME", "".as_ref()),
+            ("XDG_DATA_HOME", elsewhere.as_ref()),
+            ("XDG_STATE_HOME", elsewhere.as_ref()),
             ("ORQ_TEST_AGY_RETRY_MS", "10".as_ref()),
             ("ORQ_TEST_AGY_STOP_MS", "300".as_ref()),
         ];
@@ -242,6 +245,22 @@ fn agy_reviews_a_private_copy_of_the_committed_files_in_the_lock() {
     );
     let copies = world.base.join("home/.cache/orq/agy-projects");
     assert_eq!(files_in(&copies), ["lock"], "the copy goes with the review");
+}
+
+#[test]
+fn what_orq_keeps_outside_the_home_folder_is_hidden_from_agy_too() {
+    let Some(world) = World::new("what_orq_keeps_outside_the_home_folder_is_hidden_from_agy_too")
+    else {
+        return;
+    };
+    // The state and the data are both here.
+    let kept = world.base.join("elsewhere/orq");
+    fs::create_dir_all(&kept).unwrap();
+
+    world.review().unwrap_or_else(|why| panic!("{why}"));
+
+    let hidden = format!("-p\nTemporaryFileSystem=\"{}:ro\"\n", kept.display());
+    assert_eq!(world.calls().matches(&hidden).count(), 1);
 }
 
 #[test]

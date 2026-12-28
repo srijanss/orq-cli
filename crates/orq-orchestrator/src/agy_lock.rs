@@ -2,7 +2,7 @@
 //! it in a view of the machine where a read-only copy is in the place of the project and the rest of
 //! the home folder is not there. The same lock as outside-in-tdd's, which runs the review rounds.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
@@ -319,10 +319,10 @@ pub(crate) fn lock_said(ran: &Ran) -> Option<String> {
     (!said.is_empty()).then(|| said[from..].to_string())
 }
 
-/// Where the lock is made: the user's home folder and orq's cache, and the program that runs in it.
+/// Where the lock is made: the user's home folder and orq's own folders, and the program that runs in it.
 struct Place {
     home: PathBuf,
-    cache: PathBuf,
+    roots: StorageRoots,
     agy: String,
 }
 
@@ -345,16 +345,15 @@ impl Place {
         let agy = agy
             .canonicalize()
             .map_err(|_| "agy (Google Antigravity) is not installed".to_string())?;
-        let cache = StorageRoots::resolve(&|name| std::env::var(name).ok())
-            .map_err(|e| e.to_string())?
-            .cache;
+        let roots =
+            StorageRoots::resolve(&|name| std::env::var(name).ok()).map_err(|e| e.to_string())?;
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         let home = home
             .canonicalize()
             .map_err(|e| format!("the home folder can't be found: {e}"))?;
         let place = Place {
             home,
-            cache,
+            roots,
             agy: utf8(&agy)?.to_string(),
         };
         let signed_in = place.settings();
@@ -369,7 +368,17 @@ impl Place {
     }
 
     fn copies(&self) -> PathBuf {
-        self.cache.join("agy-projects")
+        self.roots.cache.join("agy-projects")
+    }
+
+    /// orq's own folders that are not in the home folder, which hides the others.
+    fn orq_elsewhere(&self) -> BTreeSet<PathBuf> {
+        let roots = &self.roots;
+        [&roots.data, &roots.config, &roots.state, &roots.cache]
+            .into_iter()
+            .filter_map(|root| root.canonicalize().ok())
+            .filter(|root| !root.starts_with(&self.home))
+            .collect()
     }
 
     /// `agy`'s own folder.
@@ -405,10 +414,14 @@ impl Place {
             kept.insert("permissions".to_string(), rules);
             // Private to the user, and replaced in one step: another review may be starting with it.
             let text = Value::Object(kept).to_string();
-            write_atomic(&self.cache, Path::new(REVIEW_SETTINGS), text.as_bytes())
+            write_atomic(
+                &self.roots.cache,
+                Path::new(REVIEW_SETTINGS),
+                text.as_bytes(),
+            )
         };
         written().map_err(|e| format!("can't set agy's rules from {}: {e}", settings.display()))?;
-        Ok(self.cache.join(REVIEW_SETTINGS))
+        Ok(self.roots.cache.join(REVIEW_SETTINGS))
     }
 }
 
@@ -430,6 +443,10 @@ fn lock_options(
         // Only the DNS settings are kept.
         "TemporaryFileSystem=/run:ro".to_string(),
     ];
+    for folder in place.orq_elsewhere() {
+        let folder = quoted_as("", utf8(&folder)?, ":ro")?;
+        properties.push(format!("TemporaryFileSystem={folder}"));
+    }
     properties.extend(dns_settings()?);
     properties.extend(
         [
