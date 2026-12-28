@@ -71,6 +71,21 @@ fn the_review_ready_message_uses_the_orchestrate_scripts_words() {
 }
 
 #[test]
+fn a_long_word_on_the_review_leaves_room_for_its_address_and_branch() {
+    let url = "https://github.example/o/r/pull/7";
+    let long = "Add a migration? ".repeat(100);
+
+    let message = review_ready_message("my-repo", "github", true, url, "fix--COM-01", Some(&long));
+
+    assert!(message.contains("Add a migration?"), "{message}");
+    assert!(
+        message.ends_with(&format!("{url} (fix--COM-01)")),
+        "{message}"
+    );
+    assert!(message.chars().count() <= 1000);
+}
+
+#[test]
 fn only_failures_mode_stays_quiet_for_a_review_that_is_ready() {
     for on in [None, Some("all")] {
         for ending in ["review_ready", "blocked", "failed"] {

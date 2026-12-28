@@ -60,9 +60,11 @@ pub fn review_ready_message(
             format!(" {}{}.", first.unwrap_or_default(), chars.as_str())
         })
         .unwrap_or_default();
-    sanitize(&format!(
-        "{repo}: {kind} ready for review, {ci}.{review} {url} ({branch})"
-    ))
+    // What the review says can be long: it is cut before the address and the branch are.
+    let place = sanitize(&format!(" {url} ({branch})"));
+    let said = sanitize(&format!("{repo}: {kind} ready for review, {ci}.{review}"));
+    let room = MAX_MESSAGE_CHARS - place.chars().count();
+    said.chars().take(room).chain(place.chars()).collect()
 }
 
 /// Redacted, on one line and bounded, so a notifier never gets a secret or a control character.
