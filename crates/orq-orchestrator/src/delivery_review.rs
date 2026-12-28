@@ -128,9 +128,11 @@ fn claude_output(out: ChildStdout) -> Printed {
     let Some(out) = capped_text(out) else {
         return Printed::TooLong;
     };
+    let mut events = false;
     let mut lines = out.lines().rev();
     let result = lines.find_map(|line| {
         let result: Value = serde_json::from_str(line.trim()).ok()?;
+        events |= result["type"].is_string();
         let ended = result["result"].is_string() || result["is_error"] == true;
         (result["type"] == "result" && ended).then_some(result)
     });
@@ -151,16 +153,8 @@ fn claude_output(out: ChildStdout) -> Printed {
             usage: TokenUsage::of_claude(&result),
         });
     }
-    let (mut events, mut worked) = (false, false);
-    for line in out.lines().filter(|line| !line.trim().is_empty()) {
-        let event: Value = serde_json::from_str(line.trim()).unwrap_or_default();
-        events |= event["type"].is_string();
-        // Claude says that it started in a `system` event. Any other line, such as a hook's, one that is
-        // not known or one that was cut off, can be of its work.
-        worked |= event["type"] != "system" || event["subtype"] != "init";
-    }
     if events {
-        return Printed::NoAnswer { worked };
+        return Printed::NoAnswer { worked: true };
     }
     Printed::Answer(ReviewerAnswer {
         text: out,
@@ -352,8 +346,10 @@ fn run_agent(
     };
     if !status.success() {
         // Once the model worked, what is printed as an error can be a tool's.
+        // Claude's error output is never read for this: only its own final result says it lost its access.
+        let provider_said = !worked && agent.harness != "claude";
         // Something the agent started outside its process group can keep its error output open.
-        let said = (!worked).then(|| said.recv_timeout(Duration::from_secs(1)).ok());
+        let said = provider_said.then(|| said.recv_timeout(Duration::from_secs(1)).ok());
         let lost_access = said.flatten().flatten();
         return Err(ReviewFailure {
             why: format!("the {role} failed ({status})"),

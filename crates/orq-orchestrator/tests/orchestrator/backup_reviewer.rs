@@ -209,12 +209,15 @@ fn what_a_tool_prints_as_an_error_is_no_reason_to_use_the_backup() {
         ("no-start", "pi", "", limit, rate_limit),
         ("worked", "pi", &*worked.to_string(), limit, None),
         ("file", "pi", "", &*in_a_file, None),
-        ("claude-started", "claude", &*started, limit, rate_limit),
+        // Claude says it in its result, never only on its error output.
+        ("claude-empty", "claude", "", limit, None),
+        ("claude-text", "claude", "Starting.", limit, None),
+        ("claude-started", "claude", &*started, limit, None),
         ("claude-worked", "claude", &*answering, limit, None),
         ("claude-cut-off", "claude", &*cut_off, limit, None),
         ("claude-hook", "claude", &*hook, limit, None),
     ] {
-        let script = format!("echo '{stdout}'\necho '{stderr}' >&2\nexit 1\n");
+        let script = format!("printf '%s' '{stdout}'\necho '{stderr}' >&2\nexit 1\n");
         let (mut agent, _) = pi_reviewer(&format!("tool-{tag}"), &script, Duration::from_secs(30));
         agent.agent.harness = harness.to_string();
         assert_eq!(lost_of(&mut agent), lost, "{tag}");
