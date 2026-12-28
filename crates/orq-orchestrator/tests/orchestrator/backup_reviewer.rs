@@ -169,6 +169,14 @@ fn a_reviewer_that_lost_its_access_is_told_apart_from_one_that_failed() {
             };
             assert_eq!(found, lost, "{said}, way {way}");
         }
+        // Claude names the errors of a session that ended without a result apart, and that is no answer.
+        let ended = json!({"type": "result", "is_error": true, "errors": [said]});
+        let ended = printed(&ended.to_string());
+        let mut claude = json_session("claude", &format!("lost-errors-{at}"), &ended);
+        let failed = claude.review("the prompt").err();
+        let failed = failed.unwrap_or_else(|| panic!("{said}: it was taken as an answer"));
+        assert_eq!(failed.lost_access, lost, "{said}, errors");
+        assert!(!failed.why.contains(said), "{failed}");
     }
 }
 

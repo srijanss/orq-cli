@@ -129,14 +129,19 @@ fn claude_output(out: ChildStdout) -> Printed {
     let mut lines = out.lines().rev();
     let result = lines.find_map(|line| {
         let result: Value = serde_json::from_str(line.trim()).ok()?;
-        (result["type"] == "result" && result["result"].is_string()).then_some(result)
+        let ended = result["result"].is_string() || result["is_error"] == true;
+        (result["type"] == "result" && ended).then_some(result)
     });
     if let Some(failed) = result.as_ref().filter(|result| result["is_error"] == true) {
         let status = failed["api_error_status"].as_u64();
         let status = status.map_or(String::new(), |status| format!("status {status} "));
-        let said = status + failed["result"].as_str().unwrap_or_default();
-        let lost_access = lost_access(&said);
-        if lost_access.is_some() {
+        let text = failed["result"].as_str();
+        // A session that ended without a result says why in its errors, where a tool's can be too.
+        let errors = failed["errors"].as_array().into_iter().flatten();
+        let mut errors = errors.filter_map(Value::as_str);
+        let lost_access = lost_access(&(status + text.unwrap_or_default()))
+            .or_else(|| errors.find_map(lost_access_in_output));
+        if lost_access.is_some() || text.is_none() {
             return Printed::Failed(ReviewFailure {
                 why: "failed".to_string(),
                 lost_access,
