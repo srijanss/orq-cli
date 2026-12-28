@@ -7,7 +7,7 @@ use orq_core::test_timing::shortened;
 use serde_json::{json, Value};
 
 use crate::agy_lock::{lock_said, AgyLock, NotRun, Ran, PROMPT_PATH};
-use crate::backup_reviewer::{lost_access, LostAccess, ReviewFailure};
+use crate::backup_reviewer::{lost_access, lost_access_in_output, LostAccess, ReviewFailure};
 use crate::delivery_review::{
     DeliveryReviewer, ReviewerAgent, ReviewerAnswer, TokenUsage, NEEDS_DECISION, SKIP, WORTH_FIXING,
 };
@@ -252,8 +252,13 @@ fn answer(ran: &Ran) -> Result<ReviewerAnswer, Failure> {
     }
     let printed: Option<Value> = serde_json::from_str(&ran.stdout).ok();
     if !ran.status.success() || printed.as_ref().is_some_and(|p| p["status"] == "ERROR") {
+        // Not told from its response, which is the model's own text.
+        let lost = match &printed {
+            Some(printed) => error_said(printed).and_then(lost_access),
+            None => lost_access_in_output(&ran.stderr),
+        };
         let detail = printed.as_ref().map_or(ran.stderr.clone(), error_detail);
-        return Err(failure(&detail));
+        return Err(failure(&detail, lost));
     }
     // agy can end well with nothing printed, or with an answer that was cut off.
     let no_answer = || Failure::Final("the delivery reviewer gave no answer".into());
@@ -271,21 +276,28 @@ fn answer(ran: &Ran) -> Result<ReviewerAnswer, Failure> {
 
 /// What `printed` says went wrong, in `agy`'s own words.
 fn error_detail(printed: &Value) -> String {
-    let error = &printed["error"];
-    let said = [&error["message"], error, &printed["response"]];
-    said.into_iter()
-        .filter_map(Value::as_str)
-        .find(|said| !said.is_empty())
+    let response = printed["response"].as_str();
+    error_said(printed)
+        .or(response.filter(|said| !said.is_empty()))
         .map_or_else(|| printed.to_string(), str::to_string)
 }
 
-/// Why `agy` failed, told from its own words. They are not kept, as they can hold a secret.
-fn failure(detail: &str) -> Failure {
+/// The error `printed` holds, in `agy`'s own words.
+fn error_said(printed: &Value) -> Option<&str> {
+    let error = &printed["error"];
+    let said = [&error["message"], error];
+    said.into_iter()
+        .filter_map(Value::as_str)
+        .find(|said| !said.is_empty())
+}
+
+/// Why `agy` failed, told from its own words, and the access it `lost`. The words are not kept, as they
+/// can hold a secret.
+fn failure(detail: &str, lost: Option<LostAccess>) -> Failure {
     let ended = |why: &str, lost_access| {
         let why = why.to_string();
         Failure::Final(ReviewFailure { why, lost_access })
     };
-    let lost = lost_access(detail);
     let detail = detail.to_lowercase();
     // RESOURCE_EXHAUSTED, usage-limit and the like.
     let plain = detail.replace(['_', '-'], " ");
@@ -304,7 +316,8 @@ fn failure(detail: &str) -> Failure {
         "too many requests",
     ];
     if quota || says(&used_up) || status("429") {
-        return ended("agy reached its usage limit", Some(LostAccess::UsageLimit));
+        let lost = lost.and(Some(LostAccess::UsageLimit));
+        return ended("agy reached its usage limit", lost);
     }
     let not_signed_in = [
         "not signed in",
@@ -316,7 +329,7 @@ fn failure(detail: &str) -> Failure {
     ];
     if says(&not_signed_in) || status("401") {
         let why = "agy is not signed in. Run agy once and sign in";
-        return ended(why, Some(LostAccess::NoAccess));
+        return ended(why, lost.and(Some(LostAccess::NoAccess)));
     }
     let unknown_model = [
         "unknown model",

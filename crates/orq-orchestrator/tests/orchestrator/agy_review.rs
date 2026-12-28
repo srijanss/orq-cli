@@ -88,7 +88,7 @@ impl World {
 
     /// The lock works, and `agy` in it does what the shell lines `agy` say. The words the lock is started
     /// with are kept in the file `calls`, and the file `locks` has a line for each lock that is tried out.
-    fn agy_does(&self, agy: &str) {
+    pub(crate) fn agy_does(&self, agy: &str) {
         self.program(
             "systemd-run",
             &format!(

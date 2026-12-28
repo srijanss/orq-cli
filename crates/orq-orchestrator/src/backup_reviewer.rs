@@ -177,10 +177,43 @@ impl std::fmt::Display for ReviewFailure {
     }
 }
 
+/// The access that is lost by the error output of a harness. A tool can print there too, so a line that
+/// names a file is not the provider's.
+pub(crate) fn lost_access_in_output(printed: &str) -> Option<LostAccess> {
+    let mut lines = printed.lines();
+    lines.find_map(|line| {
+        let of_a_file = parts(line).any(names_file);
+        (!of_a_file).then(|| lost_access(line)).flatten()
+    })
+}
+
+/// The words of `said`, also when it is JSON, without its links.
+fn parts(said: &str) -> impl Iterator<Item = &str> {
+    let between = |c: char| c.is_whitespace() || "\"'`()[]{}<>,;".contains(c);
+    said.split(between)
+        .filter(|part| !part.is_empty() && !part.contains("://"))
+}
+
+/// Whether `part` is a path or a file's name; a command such as `/login` is not.
+fn names_file(part: &str) -> bool {
+    let extension = |name: &str| {
+        name.trim_end_matches('.')
+            .rsplit_once('.')
+            .is_some_and(|(stem, end)| {
+                let letters = end.chars().any(char::is_alphabetic);
+                !stem.is_empty() && letters && end.chars().all(char::is_alphanumeric)
+            })
+    };
+    part.trim_start_matches('/').contains(['/', '\\']) || part.split(':').any(extension)
+}
+
 /// The access that is lost by what a provider or its harness `said` of a failure, if that is the reason.
+/// It decides whether the project's code goes to another company, so a mere mention of a quota or of
+/// billing, or a file's name, does not count.
 pub(crate) fn lost_access(said: &str) -> Option<LostAccess> {
+    let said: Vec<&str> = parts(said).filter(|part| !names_file(part)).collect();
     // RESOURCE_EXHAUSTED, usage-limit and the like.
-    let plain = said.to_lowercase().replace(['_', '-'], " ");
+    let plain = said.join(" ").to_lowercase().replace(['_', '-'], " ");
     let says = |phrases: &[&str]| phrases.iter().any(|phrase| plain.contains(phrase));
     let words: Vec<&str> = plain
         .split(|c: char| !c.is_alphanumeric())
@@ -191,16 +224,30 @@ pub(crate) fn lost_access(said: &str) -> Option<LostAccess> {
         let named = |at: usize| ["status", "code", "http", "error"].contains(&words[at - 1]);
         (0..words.len()).any(|at| words[at] == code && (at == 0 || named(at)))
     };
-    let quota = plain.replace("disk quota", "").contains("quota");
+    let quota = plain.replace("disk quota", "");
+    let quota = ["quota exceeded", "quota exhausted", "quota reached"]
+        .iter()
+        .any(|phrase| quota.contains(phrase));
     let hit = plain
         .split_once("hit your")
         .is_some_and(|(_, after)| after.contains("limit"));
-    let used_up = ["resource exhausted", "resourceexhausted", "usage limit"];
+    let used_up = [
+        "current quota",
+        "insufficient quota",
+        "exceeded your quota",
+        "resource exhausted",
+        "resourceexhausted",
+        "usage limit",
+    ];
     if quota || hit || says(&used_up) {
         return Some(LostAccess::UsageLimit);
     }
     let unpaid = [
-        "billing",
+        "billing error",
+        "billing hard limit",
+        "billing not active",
+        "billing is not active",
+        "billing details",
         "payment required",
         "credit balance",
         "insufficient credit",

@@ -14,7 +14,7 @@ use orq_core::project_settings::Delivery;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::backup_reviewer::{lost_access, ReviewFailure};
+use crate::backup_reviewer::{lost_access, lost_access_in_output, ReviewFailure};
 use crate::delivery_send_back::{earlier_send_backs, readable_runs_before};
 use crate::implement::{next_event_id, now_rfc3339};
 use crate::outcome::git_raw;
@@ -96,8 +96,10 @@ fn agent_argv(agent: &ReviewerAgent, prompt: String) -> Result<Vec<String>, Stri
 /// What an agent printed.
 enum Printed {
     Answer(ReviewerAnswer),
-    /// Events, none of them an answer orq can read.
-    NoAnswer,
+    /// Events, none of them an answer orq can read, and whether the model said anything in them.
+    NoAnswer {
+        worked: bool,
+    },
     /// The model failed, and how.
     Failed(ReviewFailure),
     /// More than the answer limit.
@@ -209,7 +211,11 @@ fn pi_output(out: ChildStdout) -> Printed {
     let text = match answer {
         Some(Ok(text)) => text,
         Some(Err(why)) => return Printed::Failed(why),
-        None if events => return Printed::NoAnswer,
+        None if events => {
+            return Printed::NoAnswer {
+                worked: !used.is_empty(),
+            }
+        }
         None => String::from_utf8_lossy(&plain).into_owned(),
     };
     let usage = TokenUsage::total(used);
@@ -269,13 +275,14 @@ fn run_agent(
         .map_err(|e| format!("the {role} could not start ({:?})", e.kind()))?;
     let stdout = child.stdout.take();
     let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sender.send(stdout.map_or(Printed::NoAnswer, read)));
+    let unread = Printed::NoAnswer { worked: true };
+    std::thread::spawn(move || sender.send(stdout.map_or(unread, read)));
     let (errors, said) = std::sync::mpsc::channel();
     if let Some(mut stderr) = child.stderr.take() {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             let _ = (&mut stderr).take(MAX_ERROR).read_to_end(&mut bytes);
-            let _ = errors.send(lost_access(&String::from_utf8_lossy(&bytes)));
+            let _ = errors.send(lost_access_in_output(&String::from_utf8_lossy(&bytes)));
             // The agent must not wait for a reader, nor end because there is none.
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
         });
@@ -309,6 +316,7 @@ fn run_agent(
     }
     let status = status?;
     // Checked first: an agent still writing when its output is closed at the cap dies of SIGPIPE.
+    let mut worked = true;
     let answer = match printed.or_else(|| receiver.recv().ok()) {
         Some(Printed::TooLong) => return Err(too_long().into()),
         Some(Printed::Failed(failure)) => {
@@ -317,12 +325,21 @@ fn run_agent(
                 ..failure
             })
         }
-        Some(Printed::Answer(answer)) => Some(answer),
-        Some(Printed::NoAnswer) | None => None,
+        Some(Printed::Answer(answer)) => {
+            worked = !answer.text.trim().is_empty();
+            Some(answer)
+        }
+        Some(Printed::NoAnswer { worked: any }) => {
+            worked = any;
+            None
+        }
+        None => None,
     };
     if !status.success() {
+        // Once the model worked, what is printed as an error can be a tool's.
         // Something the agent started outside its process group can keep its error output open.
-        let lost_access = said.recv_timeout(Duration::from_secs(1)).ok().flatten();
+        let said = (!worked).then(|| said.recv_timeout(Duration::from_secs(1)).ok());
+        let lost_access = said.flatten().flatten();
         return Err(ReviewFailure {
             why: format!("the {role} failed ({status})"),
             lost_access,

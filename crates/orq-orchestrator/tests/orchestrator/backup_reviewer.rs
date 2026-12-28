@@ -131,7 +131,16 @@ fn a_reviewer_that_lost_its_access_is_told_apart_from_one_that_failed() {
         ("529 overloaded", None),
         ("request 429 of the session was cut off", None),
         ("write failed: disk quota exceeded", None),
+        ("insufficient_quota", Some(UsageLimit)),
+        ("billing_hard_limit_reached", Some(Billing)),
+        (
+            "Quota exceeded, see your plan and billing details: https://example.com/docs/errors",
+            Some(UsageLimit),
+        ),
         ("terminated", None),
+        ("ENOENT: no such file, open 'src/billing.rs'", None),
+        ("could not parse billing_error.rs:12:3", None),
+        ("the quota module did not load", None),
     ];
     for (at, (said, lost)) in cases.into_iter().enumerate() {
         let pi = json!({"type": "message_end", "message": {
@@ -160,5 +169,48 @@ fn a_reviewer_that_lost_its_access_is_told_apart_from_one_that_failed() {
             };
             assert_eq!(found, lost, "{said}, way {way}");
         }
+    }
+}
+
+/// The project's code goes to the backup's company only for what the provider said, never for what a
+/// tool of the session printed.
+#[test]
+fn what_a_tool_prints_as_an_error_is_no_reason_to_use_the_backup() {
+    let name = "what_a_tool_prints_as_an_error_is_no_reason_to_use_the_backup";
+    let Some(world) = AgyWorld::of_test("backup_reviewer", name) else {
+        return;
+    };
+    let worked = json!({"type": "message_end", "message": {
+        "role": "assistant", "content": [], "stopReason": "toolUse"}});
+    let limit = "429 rate limit exceeded";
+    let in_a_file = format!("docs/errors.md: {limit}");
+    let lost_of = |reviewer: &mut dyn DeliveryReviewer| {
+        let failed = reviewer.review("the prompt").err();
+        failed.expect("it gave an answer").lost_access
+    };
+    for (tag, stdout, stderr, lost) in [
+        ("no-start", "", limit, Some(LostAccess::RateLimit)),
+        ("worked", &*worked.to_string(), limit, None),
+        ("file", "", &*in_a_file, None),
+    ] {
+        let script = format!("echo '{stdout}'\necho '{stderr}' >&2\nexit 1\n");
+        let (mut pi, _) = pi_reviewer(&format!("tool-{tag}"), &script, Duration::from_secs(30));
+        assert_eq!(lost_of(&mut pi), lost, "{tag}");
+    }
+
+    let said = |error: &str| {
+        let response = "The code handles a 429 rate limit.";
+        let printed = json!({"status": "ERROR", "error": error, "response": response});
+        format!("printf '%s' '{printed}'")
+    };
+    for (agy, lost) in [
+        (said(limit), Some(LostAccess::UsageLimit)),
+        (said(""), None),
+        (said("cannot open src/quota.rs"), None),
+        (format!("echo '{in_a_file}' >&2; exit 1"), None),
+    ] {
+        world.agy_does(&agy);
+        let mut reviewer = world.reviewer(Duration::from_secs(60));
+        assert_eq!(lost_of(&mut reviewer), lost, "{agy}");
     }
 }
