@@ -1141,7 +1141,7 @@ fn backup_reviewer_wording(backup: &ModelSpec) -> Result<String, AdapterError> {
         named["thinking"] = serde_json::json!(thinking);
     }
     Ok(format!(
-        "\n\nBackup reviewer: pass backup={named} on every start_review call you make, next to the reviewer named above, also when the skill does not mention it. The review tool itself moves a round to the backup when the reviewer's usage limit is reached; do not start a round on the backup yourself."
+        "\n\nBackup reviewer: pass backup={named} on every start_review call you make, next to the reviewer named above, also when the skill does not mention it. The review tool itself moves a round to the backup when the reviewer's usage limit is reached; do not start a round on the backup yourself. If this project's start_review has no backup parameter (an older outside-in-tdd), leave backup out, review with the reviewer named above as usual, and say in the finish marker's notes that the backup reviewer could not be used for the review rounds."
     ))
 }
 

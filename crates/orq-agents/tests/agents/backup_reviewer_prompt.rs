@@ -27,6 +27,8 @@ fn a_session_is_told_to_hand_the_backup_to_every_review_round() {
             prompt.contains(r#"backup={"model":"Gemini Neon","reviewer":"agy","thinking":"high"}"#),
             "{prompt}"
         );
+        // An older review tool refuses an argument it does not know, and then no round would run.
+        assert!(prompt.contains("has no backup parameter"), "{prompt}");
     }
 
     asked.backup_reviewer = Some(ModelSpec {
