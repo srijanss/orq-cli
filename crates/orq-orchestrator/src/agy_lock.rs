@@ -236,6 +236,7 @@ impl AgyLock {
     pub fn run(&self, locked: &Locked, timeout: Duration) -> Result<Ran, NotRun> {
         let broken = |e: io::Error| NotRun::Lock(e.to_string());
         let printed = ["stdout", "stderr"].map(|name| self.copy.folder.join(name));
+        let too_much = || printed.iter().any(|path| size(path) > MAX_PRINTED);
         let [out, err] = [&printed[0], &printed[1]].map(File::create);
         let unit = unit_name();
         let mut child = user_systemd(LOCK_PROGRAM)
@@ -258,7 +259,7 @@ impl AgyLock {
         let ended = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
-                Ok(None) if size(&printed[0]) > MAX_PRINTED => break Err(NotRun::TooLong),
+                Ok(None) if too_much() => break Err(NotRun::TooLong),
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -279,7 +280,7 @@ impl AgyLock {
                 return Err(why);
             }
         };
-        if size(&printed[0]) > MAX_PRINTED {
+        if too_much() {
             return Err(NotRun::TooLong);
         }
         let read = |path: &Path| {

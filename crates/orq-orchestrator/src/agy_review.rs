@@ -43,7 +43,7 @@ impl DeliveryReviewer for AgyDeliveryReviewer {
                     self.timeout
                 )),
                 Err(NotRun::TooLong) => {
-                    Failure::Final("the delivery reviewer's answer is too long".to_string())
+                    Failure::Final("the delivery reviewer printed too much".to_string())
                 }
                 Err(NotRun::Lock(why)) => Failure::Final(why),
             };

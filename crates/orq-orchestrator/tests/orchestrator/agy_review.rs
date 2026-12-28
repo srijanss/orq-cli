@@ -332,6 +332,15 @@ fn a_failed_review_says_why_and_is_tried_again_only_when_that_can_help() {
     }
     world.program("systemctl", "echo ActiveState=inactive");
 
+    // Either stream could fill the disk before the time is up.
+    for stream in ["1", "2"] {
+        world.agy_does(&format!(
+            "head -c 5000000 /dev/zero >&{stream}; exec sleep 20"
+        ));
+        let why = world.review_within(Duration::from_secs(5)).err().unwrap();
+        assert!(why.contains("too much"), "stream {stream}: {why}");
+    }
+
     let not_found = error(json!("NOT_FOUND (code 404)"));
     world.agy_does(&format!(
         "if mkdir \"$BASE/tried\"; then echo '{not_found}'; exit 1; fi\n\
