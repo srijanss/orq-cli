@@ -225,13 +225,22 @@ fn what_a_tool_prints_as_an_error_is_no_reason_to_use_the_backup() {
     // Asked again for plain text, it prints no events that say whether the model worked.
     for (harness, events) in [("pi", &worked.to_string()), ("claude", &answering)] {
         let script = format!(
-            "case \"$*\" in *json*) echo '{events}'; exit;; esac\necho '{limit}' >&2\nexit 1\n"
+            "case \"$*\" in *json*) echo '{events}'; exit;; esac\ntouch retried\necho '{limit}' >&2\nexit 1\n"
         );
         let tag = format!("tool-retry-{harness}");
-        let (mut agent, _) = pi_reviewer(&tag, &script, Duration::from_secs(30));
+        let (mut agent, dir) = pi_reviewer(&tag, &script, Duration::from_secs(30));
         agent.agent.harness = harness.to_string();
         assert_eq!(lost_of(&mut agent), None, "{tag}");
+        assert!(
+            dir.join("retried").exists(),
+            "{tag}: it was not asked again"
+        );
     }
+    // The answer to that second call is the review.
+    let mut claude = json_session("claude", "tool-retry-answer", &[vec![answering]]);
+    let answer = claude.review("the prompt");
+    let answer = answer.unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(answer.text.trim(), "the-answer");
 
     let said = |error: &str| {
         let response = "The code handles a 429 rate limit.";
