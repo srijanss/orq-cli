@@ -147,16 +147,27 @@ impl StoreProjects {
                 return Ok(step);
             };
             let ending = ending.clone();
-            let why = match forge_review(&self.roots, run) {
-                Ok(Some(review)) if review.state != ProviderState::Open => {
-                    format!("its merge request was {}", review.state.as_str())
-                }
-                Ok(_) => return Ok(step),
-                Err(error) => format!("its merge request could not be looked up: {error}"),
-            };
-            Ok(StopStep::Stay { ending, why })
+            let stored = forge_review(&self.roots, run);
+            let stored = stored.map(|review| review.map_or(ProviderState::Open, |it| it.state));
+            Ok(not_open(stored).map_or(step, |why| StopStep::Stay { ending, why }))
         };
         let mut next = step(stop)?;
+        // What is stored of the merge request may be minutes old, so the forge is asked before the send back,
+        // with no lock held.
+        if let (StopStep::SendBack { .. }, Ok((project, _)), Some(launcher), false) =
+            (&next, &settings, &self.launcher, look.restart_pending)
+        {
+            if self.resume_over_limit(project, look.store, run)?.is_some() {
+                return Ok(0);
+            }
+            if let Some(why) = not_open(launcher.review_state(run)) {
+                // The owner may have acted on it meanwhile.
+                next = match step(stop)? {
+                    StopStep::SendBack { ending, .. } => StopStep::Stay { ending, why },
+                    step => step,
+                };
+            }
+        }
         if let StopStep::Stay { ending, why } = &next {
             leave_stopped(look.store, run, ending, why).map_err(failed)?;
             next = step(stop)?;
@@ -409,6 +420,15 @@ pub(super) fn holds_stop(store: &RunStore, run: &str, on: bool) -> bool {
 /// Whether `event` leaves a held run to its owner, whom orq tells of it itself.
 fn is_left(event: &Event) -> bool {
     event.kind == LEFT_STOPPED || event.kind == LEFT_FOR_REVIEW
+}
+
+/// Why a run whose merge request is in `state` is not sent back; `None` when it is open.
+fn not_open(state: Result<ProviderState, String>) -> Option<String> {
+    match state {
+        Ok(ProviderState::Open) => None,
+        Ok(state) => Some(format!("its merge request was {}", state.as_str())),
+        Err(why) => Some(format!("its merge request could not be looked up: {why}")),
+    }
 }
 
 /// The latest forge review of run `run`; `None` while none is recorded.

@@ -48,7 +48,14 @@ fn world(tag: &str) -> (ProviderWorld, FakeAgent) {
         ),
     );
     let green = "{\"state\":\"success\",\"statuses\":[],\"total_count\":1,\"check_runs\":[{\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"success\"}]}\n";
-    let forge = github().reply(&["api"], green);
+    // The pull request the first run creates is open from then on.
+    let open = json!([{"number": 7, "url": PR_URL, "state": "OPEN", "isCrossRepository": false,
+        "headRefOid": "a".repeat(40)}]);
+    let listed = ["pr", "list", "--repo"];
+    let forge = github()
+        .reply(&["api"], green)
+        .reply_once(&listed, "[]\n")
+        .reply(&listed, &format!("{open}\n"));
     (w.with_provider(forge.build()), agent)
 }
 

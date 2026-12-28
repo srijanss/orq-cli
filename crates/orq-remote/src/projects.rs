@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use orq_core::retention::PrunePlan;
+use orq_core::review_lifecycle::ProviderState;
 
 mod auto_resume;
 mod cleanup;
@@ -2573,6 +2574,12 @@ pub trait RunLauncher {
         Err(LaunchError::Refused(
             "this server cannot merge runs".to_string(),
         ))
+    }
+
+    /// Asks the forge how the merge request of run `run` is now, or says why that is not known. It may take a
+    /// minute.
+    fn review_state(&self, _run: &str) -> Result<ProviderState, String> {
+        Err("this server cannot ask the forge".to_string())
     }
 
     /// Tells the owner of run `run` of the project at `repo`, the way the run itself would have, that it stays

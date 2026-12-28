@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use orq_core::project_settings::ProjectSettings;
 use orq_core::remote_inbox::{ProjectsProvider, RunControlOutcome};
+use orq_core::review_lifecycle::ProviderState;
 use orq_core::store::run_queue::{QueueAction, QueueKind};
 use orq_core::store::Store;
 use orq_orchestrator::{
@@ -38,6 +39,8 @@ pub struct Launcher {
     pub slow: AtomicBool,
     /// Whether no resume can start its run.
     pub broken: AtomicBool,
+    /// What the forge shows of every merge request, or why it cannot be asked.
+    pub forge: Mutex<Result<ProviderState, String>>,
 }
 
 impl Launcher {
@@ -48,6 +51,7 @@ impl Launcher {
             told: Mutex::default(),
             slow: AtomicBool::new(false),
             broken: AtomicBool::new(false),
+            forge: Mutex::new(Ok(ProviderState::Open)),
         })
     }
 
@@ -99,6 +103,10 @@ impl RunLauncher for Launcher {
         let superseded = json!({ "resumed_as": next.run_id });
         support::event_counted(&store, run, "run.resumed", superseded, MINUTE);
         Ok(next.run_id)
+    }
+
+    fn review_state(&self, _: &str) -> Result<ProviderState, String> {
+        self.forge.lock().unwrap().clone()
     }
 
     fn tell_owner(&self, _: &Path, run: &str, why: &str) {

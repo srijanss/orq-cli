@@ -191,7 +191,7 @@ fn a_run_is_left_to_its_owner_when_its_second_look_settles_nothing_or_things_cha
     let dismissed = |p: &Finished| {
         record_review_action(&p.store(), "r-1", "review.dismissed", "abc", "web").unwrap();
     };
-    let cases: [Case; 9] = [
+    let cases: [Case; 10] = [
         (
             "no second look",
             &|review| review["second_look"] = Value::Null,
@@ -226,8 +226,13 @@ fn a_run_is_left_to_its_owner_when_its_second_look_settles_nothing_or_things_cha
         ("was merged", &|_| {}, &|p| {
             support::save_mr(&p.s.roots, "r-1", ProviderState::Merged)
         }),
+        // Closed since the server last looked.
         ("was closed", &|_| {}, &|p| {
-            support::save_mr(&p.s.roots, "r-1", ProviderState::Closed)
+            support::save_mr(&p.s.roots, "r-1", ProviderState::Open);
+            *p.launcher.forge.lock().unwrap() = Ok(ProviderState::Closed);
+        }),
+        ("the forge is away", &|_| {}, &|p| {
+            *p.launcher.forge.lock().unwrap() = Err("the forge is away".into());
         }),
         ("you already acted on its review", &|_| {}, &dismissed),
         ("was turned off", &|_| {}, &turned_off),

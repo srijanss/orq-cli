@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use orq_core::review_lifecycle::ProviderState;
 use orq_remote::projects::{LaunchError, RunLauncher};
 
 /// How long one `orq run` call may take before it is stopped.
@@ -269,6 +270,23 @@ impl RunLauncher for CliLauncher {
     fn merge_set_aside(&self, repo: &Path, run: &str) -> Result<String, LaunchError> {
         // `orq run merge --set-aside` resumes the run, so it carries on as a resumed run does.
         self.carry_on(run, &["merge", run, "--set-aside"], repo)
+    }
+
+    fn review_state(&self, run: &str) -> Result<ProviderState, String> {
+        let root = crate::pipeline::state_root().ok_or("no state location")?;
+        let store = orq_orchestrator::RunStore::new(&root);
+        let record = store.load(run).map_err(|err| err.to_string())?;
+        let cli = match record.provider.as_str() {
+            "gitlab" => "glab",
+            _ => "gh",
+        };
+        let program = crate::pipeline::find_program(cli)
+            .ok_or_else(|| format!("{cli} is not on the server's PATH"))?;
+        match orq_orchestrator::observe_review(&store, run, &program, DEADLINE) {
+            Ok(Ok(seen)) => Ok(seen.observation.state),
+            Ok(Err(error)) => Err(error.describe()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn tell_owner(&self, repo: &Path, run: &str, why: &str) {
