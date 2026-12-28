@@ -258,6 +258,37 @@ fn a_run_is_left_to_its_owner_when_its_second_look_settles_nothing_or_things_cha
 }
 
 #[test]
+fn a_run_is_sent_back_by_the_settings_its_project_has_once_the_forge_has_answered() {
+    let p = Finished::new("sent-back-opted-out");
+    p.start("r-1");
+    p.finish("r-1", &review(&["worth fixing"]));
+    let while_asked = |happens: Box<dyn FnOnce() + Send>| {
+        *p.launcher.while_asked.lock().unwrap() = Some(happens);
+    };
+    let left = || events_of(&p.s.roots, "r-1", "run.left_for_review");
+
+    // Settings that cannot be read then settle nothing.
+    let (git, away) = (p.repo.join(".git"), p.repo.join("git-away"));
+    let (from, to) = (git.clone(), away.clone());
+    while_asked(Box::new(move || std::fs::rename(from, to).unwrap()));
+    assert_eq!(p.round(0), 0);
+    std::fs::rename(away, git).unwrap();
+    assert!(p.sent_back("r-1").is_empty() && left().is_empty());
+
+    let (database, repo) = (p.s.roots.database(), p.repo.clone());
+    while_asked(Box::new(move || {
+        let off = ProjectSettings::default();
+        let mut store = Store::open(&database).unwrap();
+        store.save_project_settings(&repo, 1, &off).unwrap();
+    }));
+    let reached = [p.round(0), p.round(1), p.round(5)];
+
+    assert_eq!(reached.iter().sum::<usize>(), 1, "{reached:?}");
+    p.assert_left("r-1", "was turned off");
+    assert!(p.sent_back("r-1").is_empty());
+}
+
+#[test]
 fn one_ending_is_sent_back_once_also_when_its_owner_does_it_too_or_the_server_restarts() {
     for first in ["owner", "orq", "both"] {
         let mut p = Finished::new(&format!("sent-back-once-{first}"));

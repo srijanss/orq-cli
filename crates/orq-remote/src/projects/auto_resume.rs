@@ -134,24 +134,25 @@ impl StoreProjects {
         let settings = project
             .ok_or_else(|| "this server does not see its project".to_string())
             .and_then(|project| Ok((project, self.settings_at(&project.path)?)));
-        let step = |stop: &HeldStop| -> Result<StopStep, String> {
-            let settings = settings.as_ref().ok().map(|(_, settings)| settings);
-            let now = StopLook {
-                resumes: settings.is_none_or(|s| s.resume_stopped_runs),
-                sends_back: settings.is_none_or(|s| s.send_back_finished_runs),
-                now: unix_seconds(look.now),
-                since: unix_seconds(self.serving_since),
+        let before = settings.as_ref().ok().map(|(_, settings)| settings);
+        let step =
+            |stop: &HeldStop, settings: Option<&ProjectSettings>| -> Result<StopStep, String> {
+                let now = StopLook {
+                    resumes: settings.is_none_or(|s| s.resume_stopped_runs),
+                    sends_back: settings.is_none_or(|s| s.send_back_finished_runs),
+                    now: unix_seconds(look.now),
+                    since: unix_seconds(self.serving_since),
+                };
+                let step = stopped_run_step(look.store, stop, now).map_err(failed)?;
+                let StopStep::SendBack { ending, .. } = &step else {
+                    return Ok(step);
+                };
+                let ending = ending.clone();
+                let stored = forge_review(&self.roots, run);
+                let stored = stored.map(|review| review.map_or(ProviderState::Open, |it| it.state));
+                Ok(not_open(stored).map_or(step, |why| StopStep::Stay { ending, why }))
             };
-            let step = stopped_run_step(look.store, stop, now).map_err(failed)?;
-            let StopStep::SendBack { ending, .. } = &step else {
-                return Ok(step);
-            };
-            let ending = ending.clone();
-            let stored = forge_review(&self.roots, run);
-            let stored = stored.map(|review| review.map_or(ProviderState::Open, |it| it.state));
-            Ok(not_open(stored).map_or(step, |why| StopStep::Stay { ending, why }))
-        };
-        let mut next = step(stop)?;
+        let mut next = step(stop, before)?;
         // What is stored of the merge request may be minutes old, so the forge is asked before the send back,
         // with no lock held.
         if let (StopStep::SendBack { .. }, Ok((project, _)), Some(launcher), false) =
@@ -162,7 +163,7 @@ impl StoreProjects {
             }
             if let Some(why) = not_open(launcher.review_state(run)) {
                 // The owner may have acted on it meanwhile.
-                next = match step(stop)? {
+                next = match step(stop, before)? {
                     StopStep::SendBack { ending, .. } => StopStep::Stay { ending, why },
                     step => step,
                 };
@@ -170,7 +171,7 @@ impl StoreProjects {
         }
         if let StopStep::Stay { ending, why } = &next {
             leave_stopped(look.store, run, ending, why).map_err(failed)?;
-            next = step(stop)?;
+            next = step(stop, before)?;
         }
         match next {
             StopStep::Gone => release_stop(look.store, stop).map_err(failed)?,
@@ -178,9 +179,11 @@ impl StoreProjects {
                 // A slot is counted and taken by one at a time, as when the queue starts a run.
                 let _starts = locked(&self.queue_starts);
                 let _resumes = locked(&self.resumes);
-                // The owner may have resumed it since the look above.
+                // The owner may have resumed it, or changed the settings, since the look above.
+                let project = settings.as_ref().map_err(String::clone)?.0;
+                let settings = self.settings_at(&project.path)?;
                 let now = match held_stop(look.store, run).map_err(failed)? {
-                    Some(stop) => step(&stop)?,
+                    Some(stop) => step(&stop, Some(&settings))?,
                     None => StopStep::Gone,
                 };
                 let claim = || match now {
@@ -194,7 +197,6 @@ impl StoreProjects {
                     }
                     _ => Ok(None),
                 };
-                let project = settings.as_ref().map_err(String::clone)?.0;
                 self.resume_by_itself(look.store, project, run, claim)?
             }
             StopStep::Tell {

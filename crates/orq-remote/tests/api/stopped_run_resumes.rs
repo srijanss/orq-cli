@@ -41,6 +41,8 @@ pub struct Launcher {
     pub broken: AtomicBool,
     /// What the forge shows of every merge request, or why it cannot be asked.
     pub forge: Mutex<Result<ProviderState, String>>,
+    /// What happens while the forge is asked for the first time, if anything.
+    pub while_asked: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Launcher {
@@ -52,6 +54,7 @@ impl Launcher {
             slow: AtomicBool::new(false),
             broken: AtomicBool::new(false),
             forge: Mutex::new(Ok(ProviderState::Open)),
+            while_asked: Mutex::default(),
         })
     }
 
@@ -106,6 +109,9 @@ impl RunLauncher for Launcher {
     }
 
     fn review_state(&self, _: &str) -> Result<ProviderState, String> {
+        if let Some(happens) = self.while_asked.lock().unwrap().take() {
+            happens();
+        }
         self.forge.lock().unwrap().clone()
     }
 
