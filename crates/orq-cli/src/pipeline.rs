@@ -4792,14 +4792,14 @@ fn record_end(
     let advised = investigate_feature(&ledger, options.features).is_none();
     // Held before the ending is recorded, so that whoever sees the ending sees that it is held.
     let mut left_to_server = false;
-    let withheld = server_runs();
-    let held = match ending {
+    let asked_for = match ending {
         "failed" | "blocked" => project_has(options.project, |s| s.resume_stopped_runs),
-        // Its owner, told that it is ready, may act on it: a later server does not send it back.
-        "review_ready" => withheld && project_has(options.project, |s| s.send_back_finished_runs),
+        "review_ready" => project_has(options.project, |s| s.send_back_finished_runs),
         _ => false,
     };
-    if advised && held {
+    let withheld = advised && asked_for && server_shows(&record.project_id);
+    // The owner of a finished run, told that it is ready, may act on it: a later server does not send it back.
+    if withheld || (advised && asked_for && ending != "review_ready") {
         match orq_orchestrator::hold_stop(store, run_id, withheld) {
             Ok(()) => left_to_server = withheld,
             Err(err) => eprintln!("orq: cannot leave the stop of {run_id} to orq serve: {err:?}"),
@@ -4847,10 +4847,10 @@ fn project_has(
     }
 }
 
-/// Whether an `orq serve` runs on this machine, which looks at the held stops.
-fn server_runs() -> bool {
+/// Whether an `orq serve` on this machine shows the project `project_id`: it looks at its held stops.
+fn server_shows(project_id: &str) -> bool {
     let roots = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok());
-    roots.is_ok_and(|roots| !crate::remote_serve::live_servers(&roots).is_empty())
+    roots.is_ok_and(|roots| crate::remote_serve::server_shows(&roots, project_id))
 }
 
 /// Looks into stopped runs, and the messages finished runs left, for `orq serve`: a read-only session of each run's own implementer.

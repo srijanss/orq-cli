@@ -117,6 +117,21 @@ pub(crate) struct LiveServer {
     listen: String,
     /// The systemd unit it runs under, when `orq serve install`'s unit started it.
     pub(crate) unit: Option<String>,
+    /// The folder whose projects it shows; an older server does not name it.
+    projects_root: Option<PathBuf>,
+}
+
+/// Whether a running `orq serve` shows the project of git project id `project_id`, so that it looks at the
+/// project's held stops.
+pub(crate) fn server_shows(roots: &orq_core::storage::StorageRoots, project_id: &str) -> bool {
+    let folders = live_servers(roots)
+        .into_iter()
+        .filter_map(|it| it.projects_root);
+    let mut projects = folders.flat_map(|folder| orq_remote::projects::discover(&folder));
+    projects.any(|project| {
+        let project = orq_git::resolve_project(&project.path);
+        project.is_ok_and(|project| orq_git::project_id(&project) == project_id)
+    })
 }
 
 /// Where each running server keeps a file naming it, locked for as long as it runs.
@@ -187,6 +202,7 @@ fn servers(roots: &orq_core::storage::StorageRoots, remove_left_over: bool) -> V
             exe: PathBuf::from(exe),
             listen: info["listen"].as_str().unwrap_or_default().to_string(),
             unit: info["unit"].as_str().map(str::to_string),
+            projects_root: info["projects_root"].as_str().map(PathBuf::from),
         });
     }
     live
@@ -197,6 +213,7 @@ fn servers(roots: &orq_core::storage::StorageRoots, remove_left_over: bool) -> V
 fn announce_server(
     roots: &orq_core::storage::StorageRoots,
     listen: &str,
+    projects_root: &Path,
 ) -> Option<(PathBuf, std::fs::File)> {
     use std::io::Write;
     use std::os::fd::AsRawFd;
@@ -214,7 +231,7 @@ fn announce_server(
         return None;
     }
     let exe = std::env::current_exe().ok()?;
-    let info = serde_json::json!({ "pid": std::process::id(), "exe": exe, "listen": listen, "version": format!("orq {BUILD}"), "unit": own_unit() });
+    let info = serde_json::json!({ "pid": std::process::id(), "exe": exe, "listen": listen, "version": format!("orq {BUILD}"), "unit": own_unit(), "projects_root": projects_root.to_str() });
     file.set_len(0).ok()?;
     file.write_all(info.to_string().as_bytes()).ok()?;
     Some((path, file))
@@ -416,6 +433,7 @@ fn run(args: &[OsString]) -> ExitCode {
     }
     let restart = std::sync::Arc::new(control);
     let listen_key = listen.clone();
+    let projects_root = scan_root.clone();
     let mut projects = orq_remote::projects::StoreProjects::new(roots.clone(), scan_root)
         .with_server(restart.clone());
     if let Some(launcher) = launcher {
@@ -459,7 +477,7 @@ fn run(args: &[OsString]) -> ExitCode {
     // Audited before the address is announced, so whoever waits for it finds the line.
     let restarted = note_restarted(&state_roots, &listen_key);
     // Its file is written before the address is printed, so `orq serve restart` run by whoever waited finds it.
-    let announced = announce_server(&state_roots, &server.addr().to_string());
+    let announced = announce_server(&state_roots, &server.addr().to_string(), &projects_root);
     println!("orq remote: listening on http://{}", server.addr());
     start_database_snapshots(state_roots.data.clone());
     if let Some(auth) = &auth {

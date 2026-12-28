@@ -6,13 +6,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::mpsc::Receiver;
 
 use orq_core::project_settings::ProjectSettings;
 use orq_test_support::{git, write_executable, write_ledger, FakeAgent, LedgerEntry};
 use serde_json::{json, Value};
 
 use crate::delivery_review_stage::{answer, position, reviewer_answers};
-use crate::orq_serve::announced;
+use crate::orq_serve::{announced, Running};
 use crate::support::{committing_agent, github, printed, wait_until, ProviderWorld, World, PR_URL};
 
 fn quote(path: &Path) -> String {
@@ -83,6 +84,17 @@ fn goes_back_by_itself(w: &ProviderWorld, judged: &str) -> PathBuf {
         heard.display()
     ));
     heard
+}
+
+/// A running `orq serve` that shows the projects in `projects_root`.
+fn serving(w: &ProviderWorld, projects_root: &Path) -> (Running, Receiver<String>) {
+    let mut serve = World::orq(w, &w.path);
+    serve
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("ORQ_REMOTE_PROJECTS_ROOT", projects_root)
+        .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
+        .current_dir(w.repo.root());
+    announced(serve)
 }
 
 /// Two findings: a critical one, and a medium one.
@@ -194,13 +206,7 @@ fn orq_serve_sends_a_finished_run_back_once_and_its_owner_hears_only_of_the_run_
     let (w, _agent) = world("by-itself");
     let heard = goes_back_by_itself(&w, "worth fixing");
     let root = std::fs::canonicalize(w.repo.root()).unwrap();
-    let mut serve = World::orq(&w, &w.path);
-    serve
-        .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("ORQ_REMOTE_PROJECTS_ROOT", root.parent().unwrap())
-        .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
-        .current_dir(&root);
-    let _server = announced(serve);
+    let _server = serving(&w, root.parent().unwrap());
 
     let ready = run(&w, "review");
     assert_eq!(ready.status.code(), Some(0), "{}", printed(&ready));
@@ -223,22 +229,27 @@ fn orq_serve_sends_a_finished_run_back_once_and_its_owner_hears_only_of_the_run_
 }
 
 #[test]
-fn a_run_that_finishes_with_no_server_running_stays_with_its_owner_who_hears_it_at_once() {
-    let (w, _agent) = world("no-server");
-    let heard = goes_back_by_itself(&w, "worth fixing");
+fn a_run_that_finishes_with_no_server_for_its_project_stays_with_its_owner_who_hears_it_at_once() {
+    for server_of_others in [false, true] {
+        let (w, _agent) = world(&format!("no-server-{server_of_others}"));
+        let heard = goes_back_by_itself(&w, "worth fixing");
+        let others = w.base.join("others");
+        std::fs::create_dir_all(&others).unwrap();
+        let _server = server_of_others.then(|| serving(&w, &others));
 
-    let ready = run(&w, "review");
+        let ready = run(&w, "review");
 
-    assert_eq!(ready.status.code(), Some(0), "{}", printed(&ready));
-    let heard = std::fs::read_to_string(&heard).unwrap();
-    assert_eq!(heard.lines().count(), 1, "{heard}");
-    assert!(
-        heard.contains("ready for review") && heard.contains(PR_URL),
-        "{heard}"
-    );
-    // A server started later does not send back a run its owner was told is theirs.
-    let held = orq_orchestrator::held_stops(&w.store()).unwrap();
-    assert!(held.is_empty(), "{held:?}");
+        assert_eq!(ready.status.code(), Some(0), "{}", printed(&ready));
+        let heard = std::fs::read_to_string(&heard).unwrap_or_default();
+        assert_eq!(heard.lines().count(), 1, "{server_of_others}: {heard}");
+        assert!(
+            heard.contains("ready for review") && heard.contains(PR_URL),
+            "{heard}"
+        );
+        // A server started later does not send back a run its owner was told is theirs.
+        let held = orq_orchestrator::held_stops(&w.store()).unwrap();
+        assert!(held.is_empty(), "{server_of_others}: {held:?}");
+    }
 }
 
 #[test]
