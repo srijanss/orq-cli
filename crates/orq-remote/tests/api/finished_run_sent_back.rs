@@ -191,7 +191,12 @@ fn a_run_is_left_to_its_owner_when_its_second_look_settles_nothing_or_things_cha
     let dismissed = |p: &Finished| {
         record_review_action(&p.store(), "r-1", "review.dismissed", "abc", "web").unwrap();
     };
-    let cases: [Case; 10] = [
+    let cases: [Case; 11] = [
+        (
+            "nothing is worth fixing",
+            &|stored| *stored = review(&["skip", "skip"]),
+            &|_| {},
+        ),
         (
             "no second look",
             &|review| review["second_look"] = Value::Null,
