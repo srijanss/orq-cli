@@ -135,16 +135,13 @@ fn claude_output(out: ChildStdout) -> Printed {
     if let Some(failed) = result.as_ref().filter(|result| result["is_error"] == true) {
         let status = failed["api_error_status"].as_u64();
         let status = status.map_or(String::new(), |status| format!("status {status} "));
-        let text = failed["result"].as_str();
+        let text = failed["result"].as_str().unwrap_or_default();
         // Its `errors` never decide this, as a tool's can be among them: a limit that claude reports
         // only there, without a status, is an ordinary failure and does not use the backup.
-        let lost_access = lost_access(&(status + text.unwrap_or_default()));
-        if lost_access.is_some() || text.is_none() {
-            return Printed::Failed(ReviewFailure {
-                why: "failed".to_string(),
-                lost_access,
-            });
-        }
+        return Printed::Failed(ReviewFailure {
+            why: "failed".to_string(),
+            lost_access: lost_access(&(status + text)),
+        });
     }
     if let Some(result) = result {
         return Printed::Answer(ReviewerAnswer {

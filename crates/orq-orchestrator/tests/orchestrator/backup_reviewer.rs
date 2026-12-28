@@ -164,11 +164,9 @@ fn a_reviewer_that_lost_its_access_is_told_apart_from_one_that_failed() {
             .0,
         ];
         for (way, reviewer) in reviewers.iter_mut().enumerate() {
-            let found = match reviewer.review("the prompt") {
-                Err(failure) => failure.lost_access,
-                Ok(_) => None,
-            };
-            assert_eq!(found, lost, "{said}, way {way}");
+            let failed = reviewer.review("the prompt").err();
+            let failed = failed.unwrap_or_else(|| panic!("{said}, way {way}: taken as an answer"));
+            assert_eq!(failed.lost_access, lost, "{said}, way {way}");
         }
         // Claude lists the errors of a session that ended without a result, a tool's among them: that is
         // no answer, and only the status of its API request says that the access was lost.
