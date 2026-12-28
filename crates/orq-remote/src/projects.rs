@@ -3257,6 +3257,14 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         Ok(Some(self.settings_answer(&git, &stored)))
     }
 
+    fn stored_backup_reviewer(
+        &self,
+        id: &str,
+    ) -> Result<Option<orq_core::project_settings::ProjectAgent>, String> {
+        let stored = self.stored_settings_of(id)?;
+        Ok(stored.and_then(|(_, stored)| stored.settings.backup_reviewer))
+    }
+
     /// Saves the project's own settings in this machine's orq.db, keyed by its main checkout like a
     /// read, if its record is still at `revision`; then gives the saved settings as a read gives them.
     fn save_project_settings(

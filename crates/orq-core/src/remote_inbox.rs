@@ -535,6 +535,15 @@ pub trait ProjectsProvider {
         Ok(None)
     }
 
+    /// The backup reviewer stored for project `id`, exactly as it was saved: [`Self::project_settings`] is
+    /// an answer for a page, redacted, so it is not to be saved again. `None` too for an unknown project.
+    fn stored_backup_reviewer(
+        &self,
+        _id: &str,
+    ) -> Result<Option<crate::project_settings::ProjectAgent>, String> {
+        Ok(None)
+    }
+
     /// Saves `settings` as project `id`'s own, if its record is still at `revision`, and gives the
     /// settings read back. A provider that cannot does not know the project.
     fn save_project_settings(
@@ -4521,8 +4530,8 @@ fn save_project_settings(
     }
     let fields = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
     // A role is null (reset) or exactly {harness, model} with an optional effort, a string or null.
-    let read_agent = |agent: &Value| -> Option<Option<ProjectAgent>> {
-        match agent {
+    let agent = |role: &str| -> Option<Option<ProjectAgent>> {
+        match fields.get(role)? {
             Value::Null => Some(None),
             Value::Object(agent)
                 if agent
@@ -4544,7 +4553,6 @@ fn save_project_settings(
             _ => None,
         }
     };
-    let agent = |role: &str| read_agent(fields.get(role)?);
     // A limit is null (no limit) or a whole number; its range is checked once the body is read.
     let limit = |key: &str| -> Option<Option<u64>> {
         match fields.get(key)? {
@@ -4612,18 +4620,25 @@ fn save_project_settings(
             "Free disk needed to start must be empty or 1 to 500 GB",
         );
     };
-    let stored = || provider.and_then(|provider| provider.project_settings(id).ok().flatten());
+    let unreadable = || {
+        let why = "the project's settings could not be read";
+        audit(Outcome::Refused, Some(why));
+        error(500, why)
+    };
     // Left out, as an older page saves, the backup that is stored is kept.
     let backup_named = fields.get("backup_reviewer").is_some();
     let backup_reviewer = if backup_named {
-        agent("backup_reviewer")
+        let Some(named) = agent("backup_reviewer") else {
+            audit(Outcome::Refused, Some("bad request body"));
+            return error(400, "the request body is not one this action takes");
+        };
+        named
     } else {
-        let kept = stored().map(|current| current["backup_reviewer"]["project"].clone());
-        read_agent(&kept.unwrap_or(Value::Null))
-    };
-    let Some(backup_reviewer) = backup_reviewer else {
-        audit(Outcome::Refused, Some("bad request body"));
-        return error(400, "the request body is not one this action takes");
+        match provider.map(|provider| provider.stored_backup_reviewer(id)) {
+            Some(Ok(kept)) => kept,
+            Some(Err(_)) => return unreadable(),
+            None => None,
+        }
     };
     let chosen: Vec<(&str, &ProjectAgent)> = [
         ("implementer", &implementer),
@@ -4676,11 +4691,15 @@ fn save_project_settings(
         // The effort does not count: the usage limit is the same.
         let same = match &reviewer {
             Some(reviewer) => backup.harness == reviewer.harness && backup.model == reviewer.model,
-            None => stored().is_some_and(|current| {
-                let fallback = &current["reviewer"]["fallback"];
-                fallback["harness"] == backup.harness.as_str()
-                    && fallback["model"] == backup.model.as_str()
-            }),
+            None => match provider.map(|provider| provider.project_settings(id)) {
+                Some(Ok(Some(current))) => {
+                    let fallback = &current["reviewer"]["fallback"];
+                    fallback["harness"] == backup.harness.as_str()
+                        && fallback["model"] == backup.model.as_str()
+                }
+                Some(Err(_)) => return unreadable(),
+                _ => false,
+            },
         };
         if same {
             audit(Outcome::Refused, Some("the backup is the reviewer itself"));

@@ -3,6 +3,8 @@
 
 use crate::support::{self, plain_provider, project_id, read_ok, setup_with_project as setup};
 
+use orq_core::project_settings::{ProjectAgent, ProjectSettings};
+use orq_core::store::Store;
 use orq_orchestrator::{RunStore, DELIVERY_REVIEW_FILE};
 use serde_json::{json, Value};
 
@@ -56,4 +58,37 @@ fn the_run_endpoint_names_who_reviewed_and_what_the_backup_did_redacted() {
     let review = &page["run"]["delivery_review"];
     assert_eq!(review["reviewed_by"], backup, "{review}");
     assert_eq!(review["second_look"]["reviewed_by"], main, "{review}");
+}
+
+/// An older page does not know the setting. What a page is given of it is redacted, so it is not what
+/// is kept.
+#[test]
+fn a_save_that_leaves_out_the_backup_keeps_exactly_the_one_that_is_stored() {
+    let s = support::setup_with_actions("backup-reviewer-left-out");
+    let alpha = support::git_repo_on_main(&s.scan, "alpha");
+    let settings = ProjectSettings {
+        backup_reviewer: Some(ProjectAgent {
+            harness: "agy".to_string(),
+            model: "ghp_0123456789abcdefghij0123".to_string(),
+            effort: Some("high".to_string()),
+        }),
+        ..ProjectSettings::default()
+    };
+    support::save_settings(&s.roots, &alpha, &settings);
+    let body = json!({"implementer": null, "reviewer": null, "delivery": "review",
+        "max_active_runs": null, "min_free_disk_gb": null, "revision": 1});
+
+    let (status, answer) = support::send(
+        &s.roots,
+        &plain_provider(&s),
+        "POST",
+        "/api/projects/alpha/settings",
+        body.to_string().as_bytes(),
+    );
+
+    assert_eq!(status, 200, "{answer}");
+    let store = Store::open(&s.roots.database()).unwrap();
+    let kept = store.project_settings(&alpha).unwrap();
+    assert_eq!(kept.revision, 2);
+    assert_eq!(kept.settings.backup_reviewer, settings.backup_reviewer);
 }
