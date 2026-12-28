@@ -303,6 +303,52 @@ fn what_orq_keeps_outside_the_home_folder_is_hidden_from_agy_too() {
     assert_eq!(world.calls().matches(&hidden).count(), 1);
 }
 
+/// The lock shows agy all of its own folder, so what orq keeps in there can't be hidden from it.
+#[test]
+fn a_review_is_refused_when_an_orq_folder_is_in_agys_own_folder() {
+    let Some(world) = World::new("a_review_is_refused_when_an_orq_folder_is_in_agys_own_folder")
+    else {
+        return;
+    };
+    let own = world.base.join("home/.gemini");
+    let refused = |inside: &Path| {
+        for name in [
+            "XDG_STATE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+        ] {
+            let before = std::env::var_os(name).unwrap();
+            std::env::set_var(name, inside);
+            let why = world.review().err();
+            std::env::set_var(name, before);
+            let case = format!("{name}={}", inside.display());
+            let why = why.unwrap_or_else(|| panic!("{case}: agy ran"));
+            for folder in [&inside.join("orq"), &own] {
+                assert!(why.contains(folder.to_str().unwrap()), "{case}: {why}");
+            }
+            assert_eq!(world.calls(), "", "{case}");
+            assert_eq!(files_in(&own.canonicalize().unwrap()), [""; 0], "{case}");
+            assert!(!world.base.join("home/.cache").exists(), "{case}");
+        }
+    };
+    let link = world.base.join("link");
+    symlink(&own, &link).unwrap();
+    for inside in [
+        own.clone(),
+        link,
+        own.join("not/made/yet"),
+        world.base.join("missing/../home/.gemini"),
+    ] {
+        refused(&inside);
+    }
+    // agy's own folder can be a link too.
+    let moved = world.base.join("moved");
+    fs::rename(&own, &moved).unwrap();
+    symlink(&moved, &own).unwrap();
+    refused(&moved);
+}
+
 #[test]
 fn a_failed_review_says_why_and_is_tried_again_only_when_that_can_help() {
     let Some(world) =

@@ -372,7 +372,24 @@ impl Place {
                 signed_in.display()
             ));
         }
+        // The lock shows agy all of its own folder, so what orq keeps in there would not be hidden.
+        let own = place.own_folder();
+        let real_own = real_path(&own);
+        for root in place.orq_folders() {
+            if real_path(root).starts_with(&real_own) {
+                return Err(format!(
+                    "the lock can't hide orq's folder {} from the agy reviewer: it is inside agy's own folder {}",
+                    root.display(),
+                    own.display()
+                ));
+            }
+        }
         Ok(place)
+    }
+
+    fn orq_folders(&self) -> [&Path; 4] {
+        let roots = &self.roots;
+        [&roots.data, &roots.config, &roots.state, &roots.cache].map(PathBuf::as_path)
     }
 
     fn copies(&self) -> PathBuf {
@@ -381,8 +398,7 @@ impl Place {
 
     /// orq's own folders that are not in the home folder, which hides the others.
     fn orq_elsewhere(&self) -> BTreeSet<PathBuf> {
-        let roots = &self.roots;
-        [&roots.data, &roots.config, &roots.state, &roots.cache]
+        self.orq_folders()
             .into_iter()
             .filter_map(|root| root.canonicalize().ok())
             .filter(|root| !root.starts_with(&self.home))
@@ -431,6 +447,21 @@ impl Place {
         written().map_err(|e| format!("can't set agy's rules from {}: {e}", settings.display()))?;
         Ok(self.roots.cache.join(REVIEW_SETTINGS))
     }
+}
+
+/// Where the absolute `path` leads, with its links followed as far as it exists: the rest of it may not
+/// be made yet.
+fn real_path(path: &Path) -> PathBuf {
+    let mut real = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            real.pop();
+        } else {
+            real.push(part);
+        }
+        real = real.canonicalize().unwrap_or(real);
+    }
+    real
 }
 
 fn lock_options(
