@@ -2080,7 +2080,8 @@ impl StoreProjects {
     }
 
     /// Lets the web choose the implementer's and reviewer's harness and model from what `source`
-    /// finds: each harness with the models it allows. It is asked once, on first use.
+    /// finds: each harness with the models it allows. It is asked on first use, and again after a minute
+    /// (`OPTIONS_RETRY`) for as long as a harness has no models.
     pub fn with_agent_options(mut self, source: std::sync::Arc<AgentOptionsSource>) -> Self {
         self.agent_options = Some(AgentOptions {
             source,
@@ -2515,8 +2516,18 @@ pub type AgentOptionsSource = dyn Fn() -> Vec<(String, Vec<String>)> + Send + Sy
 /// The harness options and what they were found to be, once asked.
 struct AgentOptions {
     source: std::sync::Arc<AgentOptionsSource>,
-    found: std::sync::OnceLock<serde_json::Value>,
+    found: std::sync::Mutex<Option<FoundOptions>>,
 }
+
+struct FoundOptions {
+    options: serde_json::Value,
+    /// Every harness has models, so the list is kept for good.
+    complete: bool,
+    at: std::time::Instant,
+}
+
+/// How long a list with a harness that gave no models is kept: asking all of them again can take long.
+const OPTIONS_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What a launch starts: a run of one feature, or one group run of several.
 #[derive(Clone, Copy)]
@@ -2900,11 +2911,20 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         let Some(options) = &self.agent_options else {
             return Ok(None);
         };
-        if let Some(found) = options.found.get() {
-            return Ok(Some(found.clone()));
+        // Held while asking, so that requests at the same time ask once.
+        let mut kept = options
+            .found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let retry = orq_core::test_timing::shortened("ORQ_TEST_OPTIONS_RETRY_MS", OPTIONS_RETRY);
+        if let Some(found) = kept
+            .as_ref()
+            .filter(|found| found.complete || found.at.elapsed() < retry)
+        {
+            return Ok(Some(found.options.clone()));
         }
         let listed = (options.source)();
-        // A harness with no models may only have failed to answer this time, so such a list is not kept.
+        // A harness with no models may only have failed to answer this time.
         let complete = listed.iter().all(|(_, models)| !models.is_empty());
         // A harness whose levels are not known lists none, so a save leaves its effort alone.
         let option = |(harness, models): (String, Vec<String>)| {
@@ -2919,9 +2939,11 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             option
         };
         let found: serde_json::Value = listed.into_iter().map(option).collect();
-        if complete {
-            let _ = options.found.set(found.clone());
-        }
+        *kept = Some(FoundOptions {
+            options: found.clone(),
+            complete,
+            at: std::time::Instant::now(),
+        });
         Ok(Some(found))
     }
 

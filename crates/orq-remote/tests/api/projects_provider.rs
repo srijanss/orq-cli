@@ -339,7 +339,11 @@ fn the_agent_options_come_from_the_source_given_found_once_and_none_without_one(
 }
 
 #[test]
-fn a_harness_found_with_no_models_is_asked_again_next_time_until_its_models_are_found() {
+fn a_harness_found_with_no_models_is_asked_again_after_a_while_until_its_models_are_found() {
+    let name = "projects_provider::a_harness_found_with_no_models_is_asked_again_after_a_while_until_its_models_are_found";
+    if orq_test_support::in_own_process_with_env(name, &[]) {
+        return;
+    }
     let base = web_deps::private_temp_dir("projects-agent-options-retry");
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = asked.clone();
@@ -357,20 +361,29 @@ fn a_harness_found_with_no_models_is_asked_again_next_time_until_its_models_are_
     };
     let with = StoreProjects::new(roots_under(&base), base.join("code"))
         .with_agent_options(std::sync::Arc::new(source));
-    assert_eq!(
-        with.setting_options().unwrap(),
-        Some(leveled(
-            serde_json::json!([{"harness": "claude", "models": ["opus"]}, {"harness": "pi", "models": []}])
-        ))
+    let without = leveled(
+        serde_json::json!([{"harness": "claude", "models": ["opus"]}, {"harness": "pi", "models": []}]),
     );
+    for _ in 0..2 {
+        assert_eq!(with.setting_options().unwrap(), Some(without.clone()));
+    }
+    assert_eq!(
+        asked.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "asking can take long, so not again for each request"
+    );
+    std::env::set_var("ORQ_TEST_OPTIONS_RETRY_MS", "1");
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(5));
+    wait();
     let found = leveled(
         serde_json::json!([{"harness": "claude", "models": ["opus"]}, {"harness": "pi", "models": ["gpt-5"]}]),
     );
     assert_eq!(
         with.setting_options().unwrap(),
         Some(found.clone()),
-        "an empty list is not kept"
+        "an empty list is not kept for good"
     );
+    wait();
     assert_eq!(
         with.setting_options().unwrap(),
         Some(found),

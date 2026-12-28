@@ -275,7 +275,7 @@ fn pi_model_listing(program: &Path, timeout: std::time::Duration) -> Option<Stri
 /// The executable for `harness`: a bare name found on PATH, never a path.
 /// The harnesses `find` locates and the models each offers: claude lists no models, so its
 /// aliases are offered (haiku for Draft with orq's default); pi and agy are asked for their lists.
-/// One without models can't be chosen and is asked again the next time: pi that gave no list, or agy
+/// One without models can't be chosen and is asked again after a minute: pi that gave no list, or agy
 /// where its lock doesn't work. The web chooses from this.
 fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<String>)> {
     let mut options = Vec::new();
