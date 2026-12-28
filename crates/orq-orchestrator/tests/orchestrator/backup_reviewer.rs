@@ -203,6 +203,8 @@ fn what_a_tool_prints_as_an_error_is_no_reason_to_use_the_backup() {
     };
     let started = json!({"type": "system", "subtype": "init"}).to_string();
     let answering = format!("{started}\n{}", json!({"type": "assistant", "message": {}}));
+    let hook = json!({"type": "system", "subtype": "hook_response"});
+    let hook = format!("{started}\n{hook}");
     let cut_off = format!("{started}\n{{\"type\":\"assistant\",\"mess");
     let rate_limit = Some(LostAccess::RateLimit);
     for (tag, harness, stdout, stderr, lost) in [
@@ -212,6 +214,7 @@ fn what_a_tool_prints_as_an_error_is_no_reason_to_use_the_backup() {
         ("claude-started", "claude", &*started, limit, rate_limit),
         ("claude-worked", "claude", &*answering, limit, None),
         ("claude-cut-off", "claude", &*cut_off, limit, None),
+        ("claude-hook", "claude", &*hook, limit, None),
     ] {
         let script = format!("echo '{stdout}'\necho '{stderr}' >&2\nexit 1\n");
         let (mut agent, _) = pi_reviewer(&format!("tool-{tag}"), &script, Duration::from_secs(30));

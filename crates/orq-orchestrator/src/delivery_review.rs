@@ -156,9 +156,9 @@ fn claude_output(out: ChildStdout) -> Printed {
     for line in out.lines().filter(|line| !line.trim().is_empty()) {
         let event: Value = serde_json::from_str(line.trim()).unwrap_or_default();
         events |= event["type"].is_string();
-        // Claude prints `system` events as it starts. Any other line, also one that is not known or was
-        // cut off, can be of its work.
-        worked |= event["type"] != "system";
+        // Claude says that it started in a `system` event. Any other line, such as a hook's, one that is
+        // not known or one that was cut off, can be of its work.
+        worked |= event["type"] != "system" || event["subtype"] != "init";
     }
     if events {
         return Printed::NoAnswer { worked };
