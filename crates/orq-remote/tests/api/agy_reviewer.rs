@@ -19,15 +19,25 @@ fn setup(label: &str) -> (Setup, PathBuf) {
     (s, alpha)
 }
 
-/// The answer of a machine that offers `claude`, and `agy` too when `agy` is true.
-fn ask(s: &Setup, agy: bool, method: &str, path: &str, body: Value) -> (u16, Value) {
+/// The answer of a machine that offers `claude` and `agy`.
+fn ask(s: &Setup, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let agy = Some(vec!["Gemini Neon".to_string()]);
+    ask_with_models(s, agy, method, path, body)
+}
+
+/// As `ask`, with the models that `agy` gave: `None` where it is not installed.
+fn ask_with_models(
+    s: &Setup,
+    agy: Option<Vec<String>>,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> (u16, Value) {
     let provider = plain_provider(s)
         .with_launcher(Arc::new(NotingLauncher::default()))
         .with_agent_options(Arc::new(move || {
             let mut options = vec![("claude".to_string(), vec!["opus".to_string()])];
-            if agy {
-                options.push(("agy".to_string(), vec!["Gemini Neon".to_string()]));
-            }
+            options.extend(agy.clone().map(|models| ("agy".to_string(), models)));
             options
         }));
     let body = match method {
@@ -37,8 +47,8 @@ fn ask(s: &Setup, agy: bool, method: &str, path: &str, body: Value) -> (u16, Val
     crate::support::send(&s.roots, &provider, method, path, body.as_bytes())
 }
 
-fn get(s: &Setup, agy: bool, path: &str) -> Value {
-    let (status, body) = ask(s, agy, "GET", path, Value::Null);
+fn get(s: &Setup, path: &str) -> Value {
+    let (status, body) = ask(s, "GET", path, Value::Null);
     assert_eq!(status, 200, "{body}");
     body
 }
@@ -46,9 +56,9 @@ fn get(s: &Setup, agy: bool, path: &str) -> Value {
 #[test]
 fn the_settings_take_agy_as_the_reviewer_and_not_as_the_implementer_or_for_a_draft() {
     let (s, alpha) = setup("agy-settings");
-    let post = |path: &str, body: Value| ask(&s, true, "POST", path, body);
+    let post = |path: &str, body: Value| ask(&s, "POST", path, body);
     let agy = json!({"harness": "agy", "model": "Gemini Neon", "effort": "high"});
-    let options = get(&s, true, "/api/settings/options");
+    let options = get(&s, "/api/settings/options");
     assert_eq!(
         options["options"][1],
         json!({
@@ -62,7 +72,7 @@ fn the_settings_take_agy_as_the_reviewer_and_not_as_the_implementer_or_for_a_dra
     assert!(options["options"][0].get("roles").is_none(), "{options}");
 
     let machine = |role: &str| {
-        let version = get(&s, true, "/api/settings")["settings"]["version"].clone();
+        let version = get(&s, "/api/settings")["settings"]["version"].clone();
         post(
             "/api/settings/agents",
             json!({role: agy, "version": version}),
@@ -119,7 +129,7 @@ fn a_run_is_started_queued_and_switched_with_agy_as_its_reviewer_only() {
         &["run.started", "run.pause_requested", "run.paused"],
     );
     let path = "/api/projects/alpha/launch-profiles";
-    let offered = get(&s, true, path);
+    let offered = get(&s, path);
     assert_eq!(offered["profiles"], json!(["opus"]), "{offered}");
     assert_eq!(
         offered["reviewer_profiles"],
@@ -131,14 +141,18 @@ fn a_run_is_started_queued_and_switched_with_agy_as_its_reviewer_only() {
         ]),
         "{offered}"
     );
-    let without = get(&s, false, path);
-    assert_eq!(without["profiles"], json!(["opus"]), "{without}");
-    assert!(without.get("reviewer_profiles").is_none(), "{without}");
+    // Not installed, and installed where its lock does not work: then it has no models.
+    for models in [None, Some(vec![])] {
+        let (status, without) = ask_with_models(&s, models, "GET", path, Value::Null);
+        assert_eq!(status, 200, "{without}");
+        assert_eq!(without["profiles"], json!(["opus"]), "{without}");
+        assert!(without.get("reviewer_profiles").is_none(), "{without}");
+    }
 
     let start = "/api/projects/alpha/features/ready/runs";
     let queue = "/api/projects/alpha/queue";
     let switch = "/api/projects/alpha/runs/r-paused/model";
-    let post = |path: &str, body: Value| ask(&s, true, "POST", path, body);
+    let post = |path: &str, body: Value| ask(&s, "POST", path, body);
     for name in ["gemini", "agy/Gemini Neon/high"] {
         let chosen = json!({"implementer": name, "reviewer": "opus"});
         let queued = json!({"features": ["ready"], "implementer": name, "reviewer": "opus"});
@@ -178,11 +192,11 @@ fn a_reviewer_on_agy_is_what_a_start_is_offered_first() {
             crate::support::save_settings(&s.roots, &alpha, &settings);
         } else {
             let agent = json!({"harness": "agy", "model": "Gemini Neon", "effort": effort});
-            let version = get(&s, true, "/api/settings")["settings"]["version"].clone();
+            let version = get(&s, "/api/settings")["settings"]["version"].clone();
             let body = json!({"reviewer": agent, "version": version});
-            assert_eq!(ask(&s, true, "POST", "/api/settings/agents", body).0, 200);
+            assert_eq!(ask(&s, "POST", "/api/settings/agents", body).0, 200);
         }
-        let offered = get(&s, true, "/api/projects/alpha/launch-profiles");
+        let offered = get(&s, "/api/projects/alpha/launch-profiles");
         (
             offered["reviewer"].clone(),
             offered["project_default"].clone(),

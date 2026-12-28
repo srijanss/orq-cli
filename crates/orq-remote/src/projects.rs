@@ -2371,7 +2371,7 @@ impl StoreProjects {
     }
 
     /// The names of the profiles that can only review, `profiles`' own first: none where this machine does
-    /// not offer the harness they run on.
+    /// not offer the harness they run on, or found no models for it, as for agy where its lock doesn't work.
     fn reviewer_profiles(&self, profiles: &orq_features::ModelProfiles) -> Vec<String> {
         use orq_core::remote_inbox::ProjectsProvider;
         let options = self.setting_options().ok().flatten().unwrap_or_default();
@@ -2387,6 +2387,9 @@ impl StoreProjects {
                 .flatten()
                 .filter_map(|model| model.as_str().map(str::to_string))
                 .collect();
+            if models.is_empty() {
+                continue;
+            }
             let files = profiles.profiles().iter().filter(|p| p.harness == harness);
             let own = orq_features::review_only_profiles(harness, &models);
             for name in files
