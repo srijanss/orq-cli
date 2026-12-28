@@ -201,6 +201,7 @@ impl ProjectCopy {
         // Closed first: git may still be writing what is no longer read.
         drop(batch);
         git.wait().map_err(failed)?;
+        fs::remove_file(&ids).map_err(failed)?;
         written
     }
 }

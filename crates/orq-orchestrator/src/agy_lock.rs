@@ -4,12 +4,13 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use orq_core::storage::{write_atomic, StorageRoots};
@@ -235,9 +236,6 @@ impl AgyLock {
     /// it says otherwise, and ends too if this process dies.
     pub fn run(&self, locked: &Locked, timeout: Duration) -> Result<Ran, NotRun> {
         let broken = |e: io::Error| NotRun::Lock(e.to_string());
-        let printed = ["stdout", "stderr"].map(|name| self.copy.folder.join(name));
-        let too_much = || printed.iter().any(|path| size(path) > MAX_PRINTED);
-        let [out, err] = [&printed[0], &printed[1]].map(File::create);
         let unit = unit_name();
         let mut child = user_systemd(LOCK_PROGRAM)
             .arg("--user")
@@ -249,12 +247,16 @@ impl AgyLock {
             ))
             .args(&locked.words)
             .stdin(Stdio::piped())
-            .stdout(out.map_err(broken)?)
-            .stderr(err.map_err(broken)?)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .process_group(0)
             .spawn()
             .map_err(broken)?;
         let wanted = child.stdin.take().map(|pipe| feed(pipe, &locked.prompt));
+        let passed_limit = Arc::new(AtomicBool::new(false));
+        let too_much = || passed_limit.load(Ordering::SeqCst);
+        let stdout = child.stdout.take().map(|pipe| keep(pipe, &passed_limit));
+        let stderr = child.stderr.take().map(|pipe| keep(pipe, &passed_limit));
         let deadline = Instant::now() + timeout;
         let ended = loop {
             match child.try_wait() {
@@ -280,25 +282,30 @@ impl AgyLock {
                 return Err(why);
             }
         };
-        if too_much() {
-            return Err(NotRun::TooLong);
-        }
-        let read = |path: &Path| {
-            fs::read(path)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .map_err(broken)
+        // What runs in the lock has the same pipes, and can keep them open after systemd-run has ended.
+        let read_until = Instant::now() + stop_wait();
+        let whole = |printed: Option<Receiver<io::Result<Vec<u8>>>>| {
+            let left = read_until.saturating_duration_since(Instant::now());
+            let bytes = printed?.recv_timeout(left).ok()?.ok()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
         };
-        let ran = Ran {
-            status,
-            stdout: read(&printed[0])?,
-            stderr: read(&printed[1])?,
+        let ran = match (whole(stdout), whole(stderr)) {
+            _ if too_much() => Err(NotRun::TooLong),
+            (Some(stdout), Some(stderr)) => Ok(Ran {
+                status,
+                stdout,
+                stderr,
+            }),
+            _ => Err(NotRun::Lock(
+                "what the agy reviewer printed could not be read to its end".to_string(),
+            )),
         };
         // systemd-run also ends when it loses its connection to systemd. When agy never ran, its output
         // says why, and that is what to report.
-        if ran.agy_started() {
+        if ran.as_ref().map_or(true, Ran::agy_started) {
             make_sure_it_ended(&unit).map_err(NotRun::Lock)?;
         }
-        Ok(ran)
+        ran
     }
 }
 
@@ -668,8 +675,25 @@ fn feed(mut pipe: ChildStdin, prompt: &str) -> Sender<()> {
     wanted
 }
 
-fn size(path: &Path) -> u64 {
-    path.metadata().map_or(0, |about| about.len())
+/// Reads `pipe` to its end, and then sends what it gave. Past the limit it sets `passed_limit` and throws
+/// the rest away: still read, so that a full pipe doesn't keep the program from ending.
+fn keep(
+    mut pipe: impl Read + Send + 'static,
+    passed_limit: &Arc<AtomicBool>,
+) -> Receiver<io::Result<Vec<u8>>> {
+    let (done, printed) = channel();
+    let passed_limit = Arc::clone(passed_limit);
+    let mut read = move || {
+        let (mut kept, mut more) = (Vec::new(), Vec::new());
+        pipe.by_ref().take(MAX_PRINTED).read_to_end(&mut kept)?;
+        if pipe.by_ref().take(1).read_to_end(&mut more)? > 0 {
+            passed_limit.store(true, Ordering::SeqCst);
+        }
+        io::copy(&mut pipe, &mut io::sink())?;
+        Ok(kept)
+    };
+    std::thread::spawn(move || done.send(read()));
+    printed
 }
 
 fn ended_within(child: &mut Child, wait: Duration) -> bool {

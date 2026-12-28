@@ -372,13 +372,18 @@ fn a_failed_review_says_why_and_is_tried_again_only_when_that_can_help() {
     }
     world.program("systemctl", "echo ActiveState=inactive");
 
-    // Either stream could fill the disk before the time is up.
+    // Either stream could fill the disk before the time is up, so neither is written there.
     for stream in ["1", "2"] {
-        world.agy_does(&format!(
-            "head -c 5000000 /dev/zero >&{stream}; exec sleep 20"
-        ));
-        let why = world.review_within(Duration::from_secs(5)).err().unwrap();
-        assert!(why.contains("too much"), "stream {stream}: {why}");
+        for then in ["exec sleep 20", "exit"] {
+            world.agy_does(&format!(
+                "head -c 5000000 /dev/zero >&{stream}\n\
+                 ls \"$BASE\"/home/.cache/orq/agy-projects/*/ >\"$BASE/kept\"\n{then}"
+            ));
+            let why = world.review_within(Duration::from_secs(5)).err().unwrap();
+            assert!(why.contains("too much"), "stream {stream}, {then}: {why}");
+            let kept = fs::read_to_string(world.base.join("kept")).unwrap();
+            assert_eq!(kept, "files\nlock\n", "stream {stream}, {then}");
+        }
     }
 
     let not_found = error(json!("NOT_FOUND (code 404)"));
@@ -388,6 +393,27 @@ fn a_failed_review_says_why_and_is_tried_again_only_when_that_can_help() {
     ));
     let answer = world.review().unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(answer.text, "fine");
+}
+
+/// systemd-run gives its own pipes to what runs in the lock, so they can stay open after it is gone.
+#[test]
+fn a_review_whose_output_stays_open_after_systemd_run_ended_fails_in_time() {
+    let Some(world) =
+        World::new("a_review_whose_output_stays_open_after_systemd_run_ended_fails_in_time")
+    else {
+        return;
+    };
+    world.agy_does("sleep 20 &\necho '{\"response\": \"fine\"}'");
+    for (state, says) in [
+        ("inactive", "could not be read to its end"),
+        ("active", "doesn't confirm that the agy review has ended"),
+    ] {
+        world.program("systemctl", &format!("echo ActiveState={state}"));
+        let started = Instant::now();
+        let why = world.review().err().expect(state);
+        assert!(why.contains(says), "{state}: {why}");
+        assert!(started.elapsed() < Duration::from_secs(15), "{state}");
+    }
 }
 
 #[test]
