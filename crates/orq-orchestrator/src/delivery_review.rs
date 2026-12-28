@@ -271,14 +271,19 @@ fn run_agent(
     env: &[(&str, &str)],
 ) -> Result<Option<ReviewerAnswer>, ReviewFailure> {
     use std::os::unix::process::CommandExt;
+    // Read only for whether the access was lost: it can hold the provider's error, with a secret in it.
+    // Claude's is never read: only its own final result says that it lost its access.
+    let stderr = match agent.harness.as_str() {
+        "claude" => Stdio::null(),
+        _ => Stdio::piped(),
+    };
     let mut child = Command::new(&agent.program)
         .args(argv)
         .envs(env.iter().copied())
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        // Read only for whether the access was lost: it can hold the provider's error, with a secret in it.
-        .stderr(Stdio::piped())
+        .stderr(stderr)
         .process_group(0)
         .spawn()
         .map_err(|e| format!("the {role} could not start ({:?})", e.kind()))?;
@@ -286,8 +291,8 @@ fn run_agent(
     let (sender, receiver) = std::sync::mpsc::channel();
     let unread = Printed::NoAnswer { worked: true };
     std::thread::spawn(move || sender.send(stdout.map_or(unread, read)));
-    let (errors, said) = std::sync::mpsc::channel();
-    if let Some(mut stderr) = child.stderr.take() {
+    let said = child.stderr.take().map(|mut stderr| {
+        let (errors, said) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             let _ = (&mut stderr).take(MAX_ERROR).read_to_end(&mut bytes);
@@ -295,7 +300,8 @@ fn run_agent(
             // The agent must not wait for a reader, nor end because there is none.
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
         });
-    }
+        said
+    });
     let too_long = || format!("the {role}'s answer is over {MAX_ANSWER} bytes");
     let mut printed = None;
     let deadline = Instant::now() + timeout;
@@ -346,11 +352,9 @@ fn run_agent(
     };
     if !status.success() {
         // Once the model worked, what is printed as an error can be a tool's.
-        // Claude's error output is never read for this: only its own final result says it lost its access.
-        let provider_said = !worked && agent.harness != "claude";
+        let said = said.filter(|_| !worked);
         // Something the agent started outside its process group can keep its error output open.
-        let said = provider_said.then(|| said.recv_timeout(Duration::from_secs(1)).ok());
-        let lost_access = said.flatten().flatten();
+        let lost_access = said.and_then(|said| said.recv_timeout(Duration::from_secs(1)).ok()?);
         return Err(ReviewFailure {
             why: format!("the {role} failed ({status})"),
             lost_access,
