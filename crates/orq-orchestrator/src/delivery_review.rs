@@ -131,10 +131,10 @@ fn claude_output(out: ChildStdout) -> Printed {
     let mut events = false;
     let mut lines = out.lines().rev();
     let result = lines.find_map(|line| {
-        let result: Value = serde_json::from_str(line.trim()).ok()?;
-        events |= result["type"].is_string();
-        let ended = result["result"].is_string() || result["is_error"] == true;
-        (result["type"] == "result" && ended).then_some(result)
+        let event: Value = serde_json::from_str(line.trim()).ok()?;
+        events |= event["type"].is_string();
+        let ended = event["result"].is_string() || event["is_error"] == true;
+        (event["type"] == "result" && ended).then_some(event)
     });
     if let Some(failed) = result.as_ref().filter(|result| result["is_error"] == true) {
         let status = failed["api_error_status"].as_u64();
