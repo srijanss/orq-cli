@@ -513,7 +513,6 @@ fn lock_options(
         .map(str::to_string),
     );
     let settings = path(&place.settings())?;
-    let own_folder = path(&place.own_folder())?;
     properties.extend([
         format!(
             "BindReadOnlyPaths={}:{}",
@@ -521,8 +520,7 @@ fn lock_options(
             path(&copy.project)?
         ),
         format!("BindReadOnlyPaths={}", quoted(&place.agy)?),
-        // norbind leaves out what is mounted in the folder: it could be any other folder, orq's too.
-        format!("BindPaths={own_folder}:{own_folder}:norbind"),
+        format!("BindPaths={}", path(&place.own_folder())?),
         format!(
             "BindReadOnlyPaths={}:{settings}",
             path(&place.review_settings()?)?
