@@ -201,14 +201,22 @@ fn what_a_tool_prints_as_an_error_is_no_reason_to_use_the_backup() {
         let failed = reviewer.review("the prompt").err();
         failed.expect("it gave an answer").lost_access
     };
-    for (tag, stdout, stderr, lost) in [
-        ("no-start", "", limit, Some(LostAccess::RateLimit)),
-        ("worked", &*worked.to_string(), limit, None),
-        ("file", "", &*in_a_file, None),
+    let started = json!({"type": "system", "subtype": "init"}).to_string();
+    let answering = format!("{started}\n{}", json!({"type": "assistant", "message": {}}));
+    let cut_off = format!("{started}\n{{\"type\":\"assistant\",\"mess");
+    let rate_limit = Some(LostAccess::RateLimit);
+    for (tag, harness, stdout, stderr, lost) in [
+        ("no-start", "pi", "", limit, rate_limit),
+        ("worked", "pi", &*worked.to_string(), limit, None),
+        ("file", "pi", "", &*in_a_file, None),
+        ("claude-started", "claude", &*started, limit, rate_limit),
+        ("claude-worked", "claude", &*answering, limit, None),
+        ("claude-cut-off", "claude", &*cut_off, limit, None),
     ] {
         let script = format!("echo '{stdout}'\necho '{stderr}' >&2\nexit 1\n");
-        let (mut pi, _) = pi_reviewer(&format!("tool-{tag}"), &script, Duration::from_secs(30));
-        assert_eq!(lost_of(&mut pi), lost, "{tag}");
+        let (mut agent, _) = pi_reviewer(&format!("tool-{tag}"), &script, Duration::from_secs(30));
+        agent.agent.harness = harness.to_string();
+        assert_eq!(lost_of(&mut agent), lost, "{tag}");
     }
 
     let said = |error: &str| {

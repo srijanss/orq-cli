@@ -146,14 +146,27 @@ fn claude_output(out: ChildStdout) -> Printed {
             });
         }
     }
-    let answer = result.map(|result| ReviewerAnswer {
-        text: result["result"].as_str().unwrap_or_default().to_string(),
-        usage: TokenUsage::of_claude(&result),
-    });
-    Printed::Answer(answer.unwrap_or(ReviewerAnswer {
+    if let Some(result) = result {
+        return Printed::Answer(ReviewerAnswer {
+            text: result["result"].as_str().unwrap_or_default().to_string(),
+            usage: TokenUsage::of_claude(&result),
+        });
+    }
+    let (mut events, mut worked) = (false, false);
+    for line in out.lines().filter(|line| !line.trim().is_empty()) {
+        let event: Value = serde_json::from_str(line.trim()).unwrap_or_default();
+        events |= event["type"].is_string();
+        // Claude prints `system` events as it starts. Any other line, also one that is not known or was
+        // cut off, can be of its work.
+        worked |= event["type"] != "system";
+    }
+    if events {
+        return Printed::NoAnswer { worked };
+    }
+    Printed::Answer(ReviewerAnswer {
         text: out,
         usage: None,
-    }))
+    })
 }
 
 /// The answer in what pi printed in its JSON mode: one event per line, the answer being the text of
