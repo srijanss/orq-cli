@@ -15,7 +15,7 @@ use orq_core::remote_inbox::{ProjectsProvider, RunControlOutcome};
 use orq_core::review_lifecycle::ProviderState;
 use orq_core::store::Store;
 use orq_orchestrator::{
-    hold_stop, record_review_action, RunRecord, RunStore, DELIVERY_REVIEW_FILE,
+    held_stops, hold_stop, record_review_action, RunRecord, RunStore, DELIVERY_REVIEW_FILE,
 };
 use orq_remote::projects::StoreProjects;
 use orq_remote::web_push::RunWatch;
@@ -286,6 +286,33 @@ fn a_run_is_sent_back_by_the_settings_its_project_has_once_the_forge_has_answere
     assert_eq!(reached.iter().sum::<usize>(), 1, "{reached:?}");
     p.assert_left("r-1", "was turned off");
     assert!(p.sent_back("r-1").is_empty());
+}
+
+#[test]
+fn a_server_that_does_not_see_the_project_leaves_a_finished_run_to_one_that_does_for_a_while() {
+    let mut p = Finished::new("sent-back-unseen");
+    p.start("r-1");
+    p.finish("r-1", &review(&["skip"]));
+    let mut other = support::setup_with_actions("sent-back-unseen-other");
+    other.roots = p.s.roots.clone();
+    let others = support::provider_with(&other, Some(&p.launcher));
+    let seeing = std::mem::replace(&mut p.projects, others);
+    let left = |p: &Finished| events_of(&p.s.roots, "r-1", "run.left_for_review").len();
+    let held = |p: &Finished| held_stops(&p.store()).unwrap().len();
+
+    assert_eq!((p.round(0), p.round(9)), (0, 0));
+    assert_eq!((left(&p), held(&p)), (0, 1), "taken from the other server");
+
+    // The one that sees the project tells its owner as the project asks.
+    let unseeing = std::mem::replace(&mut p.projects, seeing);
+    assert_eq!(p.round(9), 1);
+    p.assert_left("r-1", "nothing is worth fixing");
+
+    // No server sees the project of a run that is still held after that.
+    p.start("r-2");
+    p.finish("r-2", &review(&["skip"]));
+    p.projects = unseeing;
+    assert_eq!((p.round(11), held(&p)), (1, 0), "held for ever");
 }
 
 #[test]

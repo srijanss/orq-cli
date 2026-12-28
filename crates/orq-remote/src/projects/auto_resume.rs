@@ -18,8 +18,8 @@ use orq_core::redact::redact;
 use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle, LOCAL_PROVIDER};
 use orq_core::storage::StorageRoots;
 use orq_orchestrator::{
-    auto_resumes, claim_resume, claim_send_back, held_stop, held_stops, hold_stop, leave_stopped,
-    owner_resumes, record_auto_resume_failed, record_auto_resumed, release_stop,
+    auto_resumes, claim_resume, claim_send_back, held_stop, held_stops, hold_stop, is_finished,
+    leave_stopped, owner_resumes, record_auto_resume_failed, record_auto_resumed, release_stop,
     resuming_by_itself, stopped_run_step, withhold_stop, AutoResume, Event, HeldStop, RunStore,
     StopLook, StopStep, StoreError, LEFT_FOR_REVIEW, LEFT_STOPPED,
 };
@@ -28,6 +28,10 @@ use serde_json::{json, Value};
 use super::plan::is_plan;
 use super::{discover, LaunchError, Project, ResumeRequest, StoreProjects};
 use crate::web_push::{kind_of, notify_once, PushEvent};
+
+/// How long a finished run is left to a server that sees its project, in seconds: one that does not cannot run
+/// the project's notify command.
+const LEFT_TO_ANOTHER_SERVER: u64 = 10 * 60;
 
 /// The server's looks at the held stops, stopped and joined when dropped.
 pub struct ResumeRounds {
@@ -130,6 +134,13 @@ impl StoreProjects {
             Err(StoreError::NotFound(_)) => None,
             Err(error) => return Err(failed(error)),
         };
+        let held_for = unix_seconds(look.now).saturating_sub(stop.held_at);
+        if project.is_none()
+            && held_for < LEFT_TO_ANOTHER_SERVER
+            && is_finished(look.store, run).map_err(failed)?
+        {
+            return Ok(0);
+        }
         // Whether the project asks for it; one that cannot be read may, but its run is not resumed.
         let settings = project
             .ok_or_else(|| "this server does not see its project".to_string())

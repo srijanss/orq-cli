@@ -65,7 +65,7 @@ pub struct HeldStop {
     /// Whether the owner's notice of the stop was held back: they must be told if the run stays stopped.
     pub withheld: bool,
     /// When it was held, in Unix seconds.
-    held_at: u64,
+    pub held_at: u64,
     /// When the owner resumed the run, in Unix seconds.
     owner_resumed_at: Option<u64>,
 }
