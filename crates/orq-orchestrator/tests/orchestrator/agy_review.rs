@@ -83,13 +83,13 @@ impl World {
     }
 
     /// The lock works, and `agy` in it does what the shell lines `agy` say. The words the lock is started
-    /// with are kept in the file `calls`.
+    /// with are kept in the file `calls`, and the file `locks` has a line for each lock that is tried out.
     fn agy_does(&self, agy: &str) {
         self.program(
             "systemd-run",
             &format!(
                 "BASE='{}'\n\
-                 case \"$*\" in *try-out*) echo ok; exit;; esac\n\
+                 case \"$*\" in *try-out*) echo ok | tee -a \"$BASE/locks\"; exit;; esac\n\
                  printf '%s\\n' \"$@\" >>\"$BASE/calls\"\n\
                  echo 'agy-lock: starting agy' >&2\n{agy}",
                 self.base.display()
@@ -267,6 +267,24 @@ fn agy_sees_the_commit_its_diff_is_of_and_not_a_later_one() {
         .unwrap_or_else(|why| panic!("{why}"));
 
     assert_eq!(files_in(&world.base.join("seen")), ["a.txt"]);
+}
+
+#[test]
+fn a_reviewer_that_is_asked_again_keeps_its_copy_of_the_project() {
+    let Some(world) = World::new("a_reviewer_that_is_asked_again_keeps_its_copy_of_the_project")
+    else {
+        return;
+    };
+    let mut reviewer = world.reviewer(Duration::from_secs(60));
+
+    for _ in 0..2 {
+        let answer = reviewer.review(PROMPT);
+        assert_eq!(answer.unwrap_or_else(|why| panic!("{why}")).text, "fine");
+    }
+
+    assert_eq!(world.calls().matches("--no-server\n").count(), 2);
+    let locks = fs::read_to_string(world.base.join("locks")).unwrap();
+    assert_eq!(locks.lines().count(), 1);
 }
 
 #[test]

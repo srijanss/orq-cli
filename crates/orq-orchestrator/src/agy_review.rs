@@ -17,18 +17,24 @@ pub struct AgyDeliveryReviewer {
     timeout: Duration,
     /// Whose files it sees, once it is told.
     commit: Option<String>,
+    /// Kept with its copy of that commit's files for when the answer is not valid and it is asked again.
+    lock: Option<AgyLock>,
 }
 
 impl DeliveryReviewer for AgyDeliveryReviewer {
     fn reviews(&mut self, commit: &str) {
         self.commit = Some(commit.to_string());
+        self.lock = None;
     }
 
     fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
         let deadline = Instant::now() + self.timeout;
         let commit = self.commit.as_deref();
         let commit = commit.ok_or("the delivery reviewer was not told which commit to review")?;
-        let lock = AgyLock::of_commit(&self.agent.program, &self.cwd, commit, &self.files)?;
+        let lock = match self.lock.take() {
+            Some(lock) => lock,
+            None => AgyLock::of_commit(&self.agent.program, &self.cwd, commit, &self.files)?,
+        };
         let argv = self.argv(&lock.agy);
         let left = || deadline.saturating_duration_since(Instant::now());
         let mut waits = RETRY_WAITS.into_iter();
@@ -40,7 +46,10 @@ impl DeliveryReviewer for AgyDeliveryReviewer {
                     "an instruction file was added above the project during the review".to_string(),
                 ),
                 Ok(ran) => match answer(&ran) {
-                    Ok(answer) => return Ok(answer),
+                    Ok(answer) => {
+                        self.lock = Some(lock);
+                        return Ok(answer);
+                    }
                     Err(failed) => failed,
                 },
                 Err(NotRun::TimedOut) => Failure::Final(format!(
@@ -87,6 +96,7 @@ impl AgyDeliveryReviewer {
             files,
             timeout,
             commit: None,
+            lock: None,
         }
     }
 
