@@ -13,6 +13,7 @@
 //! (`in_own_process_with_env`) names itself by module path: `feature_effort_model::…`.
 
 mod agy_reviewer;
+mod backup_reviewer;
 mod capability_missing_skipped_with_event;
 mod chore_kind_run;
 mod ci_fix_failure_log_has_job_logs;

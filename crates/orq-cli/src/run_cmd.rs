@@ -475,6 +475,15 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
     if delivery == orq_core::project_settings::Delivery::Push && !parsed.resume {
         return group_error(orq_core::project_settings::PUSH_REMOVED.to_string());
     }
+    let backup_reviewer =
+        project_settings
+            .backup_reviewer
+            .clone()
+            .map(|agent| orq_features::ResolvedModel {
+                harness: agent.harness,
+                model: agent.model,
+                thinking: agent.effort,
+            });
     let project_agents = agents_of(project_settings);
     let selection = orq_features::RunSelection {
         implementer: parsed.implementer.as_deref(),
@@ -587,6 +596,8 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         implementer: models.implementer,
         implementer_sources,
         reviewer: models.reviewer,
+        backup_reviewer,
+        allowed_reviewer_models: reviewers.allowed_models,
         model: parsed.model.as_deref(),
         rebase: !parsed.no_rebase,
         gate: !parsed.no_gate,

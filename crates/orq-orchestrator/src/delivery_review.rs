@@ -14,6 +14,7 @@ use orq_core::project_settings::Delivery;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::backup_reviewer::{lost_access, ReviewFailure};
 use crate::delivery_send_back::{earlier_send_backs, readable_runs_before};
 use crate::implement::{next_event_id, now_rfc3339};
 use crate::outcome::git_raw;
@@ -29,6 +30,8 @@ pub(crate) const DIFF_FILE: &str = "delivery-review.diff";
 const MAX_STORED_BYTES: u64 = 4 * 1024 * 1024;
 /// The most a reviewer's answer may hold.
 const MAX_ANSWER: u64 = 4 * 1024 * 1024;
+/// How much of what a failed agent printed as its error is looked at.
+const MAX_ERROR: u64 = 64 * 1024;
 
 /// The project's reviewer agent: the program run, its harness and model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,8 +98,8 @@ enum Printed {
     Answer(ReviewerAnswer),
     /// Events, none of them an answer orq can read.
     NoAnswer,
-    /// The model failed, and how, in orq's own words.
-    Failed(String),
+    /// The model failed, and how.
+    Failed(ReviewFailure),
     /// More than the answer limit.
     TooLong,
 }
@@ -121,11 +124,26 @@ fn claude_output(out: ChildStdout) -> Printed {
     let Some(out) = capped_text(out) else {
         return Printed::TooLong;
     };
-    let answer = out.lines().rev().find_map(|line| {
+    let mut lines = out.lines().rev();
+    let result = lines.find_map(|line| {
         let result: Value = serde_json::from_str(line.trim()).ok()?;
-        let text = result["result"].as_str()?.to_string();
-        let usage = TokenUsage::of_claude(&result);
-        (result["type"] == "result").then_some(ReviewerAnswer { text, usage })
+        (result["type"] == "result" && result["result"].is_string()).then_some(result)
+    });
+    if let Some(failed) = result.as_ref().filter(|result| result["is_error"] == true) {
+        let status = failed["api_error_status"].as_u64();
+        let status = status.map_or(String::new(), |status| format!("status {status} "));
+        let said = status + failed["result"].as_str().unwrap_or_default();
+        let lost_access = lost_access(&said);
+        if lost_access.is_some() {
+            return Printed::Failed(ReviewFailure {
+                why: "failed".to_string(),
+                lost_access,
+            });
+        }
+    }
+    let answer = result.map(|result| ReviewerAnswer {
+        text: result["result"].as_str().unwrap_or_default().to_string(),
+        usage: TokenUsage::of_claude(&result),
     });
     Printed::Answer(answer.unwrap_or(ReviewerAnswer {
         text: out,
@@ -174,7 +192,7 @@ fn pi_output(out: ChildStdout) -> Printed {
                             Some(Err(model_failure(&message["errorMessage"])))
                         }
                         // Cut short: what it said is not a whole answer.
-                        Some("length") => Some(Err("stopped at its output limit".to_string())),
+                        Some("length") => Some(Err("stopped at its output limit".into())),
                         // Said on the way to a tool call: the answer is still to come, and may be
                         // on a line that is passed over.
                         Some("toolUse") => None,
@@ -198,14 +216,19 @@ fn pi_output(out: ChildStdout) -> Printed {
     Printed::Answer(ReviewerAnswer { text, usage })
 }
 
-/// What orq says of a model's error: that it failed, and the HTTP status its text starts with, if
-/// any. The rest of the provider's text is never kept, as it can hold a secret.
-fn model_failure(error: &Value) -> String {
-    let first = error.as_str().and_then(|e| e.split_whitespace().next());
+/// What orq says of a model's error: that it failed, the HTTP status its text starts with, if any, and
+/// whether its access was lost. The rest of the provider's text is never kept, as it can hold a secret.
+fn model_failure(error: &Value) -> ReviewFailure {
+    let error = error.as_str().unwrap_or_default();
+    let first = error.split_whitespace().next();
     let status = first.and_then(|word| word.trim_end_matches(':').parse::<u16>().ok());
-    match status.filter(|status| (400..600).contains(status)) {
+    let why = match status.filter(|status| (400..600).contains(status)) {
         Some(status) => format!("failed (status {status})"),
         None => "failed".to_string(),
+    };
+    ReviewFailure {
+        why,
+        lost_access: lost_access(error),
     }
 }
 
@@ -231,7 +254,7 @@ fn run_agent(
     read: fn(ChildStdout) -> Printed,
     stop: &dyn Fn() -> bool,
     env: &[(&str, &str)],
-) -> Result<Option<ReviewerAnswer>, String> {
+) -> Result<Option<ReviewerAnswer>, ReviewFailure> {
     use std::os::unix::process::CommandExt;
     let mut child = Command::new(&agent.program)
         .args(argv)
@@ -239,14 +262,24 @@ fn run_agent(
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        // It can hold the provider's error, with a secret in it.
-        .stderr(Stdio::null())
+        // Read only for whether the access was lost: it can hold the provider's error, with a secret in it.
+        .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
         .map_err(|e| format!("the {role} could not start ({:?})", e.kind()))?;
     let stdout = child.stdout.take();
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || sender.send(stdout.map_or(Printed::NoAnswer, read)));
+    let (errors, said) = std::sync::mpsc::channel();
+    if let Some(mut stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = (&mut stderr).take(MAX_ERROR).read_to_end(&mut bytes);
+            let _ = errors.send(lost_access(&String::from_utf8_lossy(&bytes)));
+            // The agent must not wait for a reader, nor end because there is none.
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        });
+    }
     let too_long = || format!("the {role}'s answer is over {MAX_ANSWER} bytes");
     let mut printed = None;
     let deadline = Instant::now() + timeout;
@@ -277,13 +310,23 @@ fn run_agent(
     let status = status?;
     // Checked first: an agent still writing when its output is closed at the cap dies of SIGPIPE.
     let answer = match printed.or_else(|| receiver.recv().ok()) {
-        Some(Printed::TooLong) => return Err(too_long()),
-        Some(Printed::Failed(how)) => return Err(format!("the {role}'s model {how}")),
+        Some(Printed::TooLong) => return Err(too_long().into()),
+        Some(Printed::Failed(failure)) => {
+            return Err(ReviewFailure {
+                why: format!("the {role}'s model {}", failure.why),
+                ..failure
+            })
+        }
         Some(Printed::Answer(answer)) => Some(answer),
         Some(Printed::NoAnswer) | None => None,
     };
     if !status.success() {
-        return Err(format!("the {role} failed ({status})"));
+        // Something the agent started outside its process group can keep its error output open.
+        let lost_access = said.recv_timeout(Duration::from_secs(1)).ok().flatten();
+        return Err(ReviewFailure {
+            why: format!("the {role} failed ({status})"),
+            lost_access,
+        });
     }
     Ok(answer)
 }
@@ -392,12 +435,17 @@ pub trait DeliveryReviewer {
     /// Told before a review which commit it is of, the head of its diff: the worktree may move on.
     fn reviews(&mut self, _commit: &str) {}
 
-    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String>;
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, ReviewFailure>;
 
     /// The answer of the second agent, asked to judge the review's "fix now" findings, or why there
     /// is none.
-    fn second_look(&mut self, _prompt: &str) -> Result<ReviewerAnswer, String> {
-        Err("there is no second agent to ask".to_string())
+    fn second_look(&mut self, _prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
+        Err("there is no second agent to ask".into())
+    }
+
+    /// Who gave the last answer, as it is stored with the review, when that is known.
+    fn answered_by(&self) -> Option<Value> {
+        None
     }
 }
 
@@ -411,11 +459,11 @@ pub struct AgentDeliveryReviewer {
 }
 
 impl DeliveryReviewer for AgentDeliveryReviewer {
-    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
         self.session("delivery reviewer", prompt, &|| false, &[])
     }
 
-    fn second_look(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn second_look(&mut self, prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
         self.session("second agent", prompt, &|| false, &[])
     }
 }
@@ -428,7 +476,8 @@ impl AgentDeliveryReviewer {
             "claude" => &[("FORCE_PROMPT_CACHING_5M", "1")],
             _ => &[],
         };
-        self.session("adviser", prompt, stop, env)
+        let advice = self.session("adviser", prompt, stop, env);
+        advice.map_err(|failure| failure.why)
     }
 
     /// The answer of a session of the agent given `prompt`; why there is none calls it `role`.
@@ -438,7 +487,7 @@ impl AgentDeliveryReviewer {
         prompt: &str,
         stop: &dyn Fn() -> bool,
         env: &[(&str, &str)],
-    ) -> Result<ReviewerAnswer, String> {
+    ) -> Result<ReviewerAnswer, ReviewFailure> {
         let text_argv = agent_argv(&self.agent, prompt.to_string())
             .map_err(|_| format!("the {role} cannot use the {} harness", self.agent.harness))?;
         let claude = self.agent.harness == "claude";
@@ -466,7 +515,7 @@ impl AgentDeliveryReviewer {
                 return Ok(answer);
             }
         }
-        Err(format!("the {role} gave no answer"))
+        Err(format!("the {role} gave no answer").into())
     }
 }
 
@@ -1080,9 +1129,8 @@ const INPUT_FILE: &str = "delivery-review-input.md";
 /// it is given. Not all of them need to exist.
 pub fn delivery_review_files(store: &RunStore, run_id: &str) -> Result<Vec<PathBuf>, StoreError> {
     let dir = store.run_dir(run_id)?;
-    Ok([DIFF_FILE, BEFORE_FILE, INPUT_FILE]
-        .map(|name| dir.join(name))
-        .to_vec())
+    let names = [DIFF_FILE, BEFORE_FILE, INPUT_FILE, SECOND_LOOK_INPUT_FILE];
+    Ok(names.map(|name| dir.join(name)).to_vec())
 }
 
 /// How much of why there is no valid answer is kept: the retry quotes it and the run records it.
@@ -1255,10 +1303,10 @@ fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &
 }
 
 /// What the second look may answer for a finding.
-const WORTH_FIXING: &str = "worth fixing";
-const SKIP: &str = "skip";
+pub(crate) const WORTH_FIXING: &str = "worth fixing";
+pub(crate) const SKIP: &str = "skip";
 /// The fix is the owner's to decide on; the answer names the decision.
-const NEEDS_DECISION: &str = "needs decision";
+pub(crate) const NEEDS_DECISION: &str = "needs decision";
 /// The run file the second look's findings and features are written to, when too long for its prompt.
 const SECOND_LOOK_INPUT_FILE: &str = "delivery-review-second-look-input.md";
 /// How much of the reason for one of its answers is kept, and of the decision it names.
@@ -1290,7 +1338,7 @@ fn second_look(
     let asking = second_look_prompt(diff, &input.diff_file, &sections);
     let answer = match agents.second_look(&asking) {
         Ok(answer) => answer,
-        Err(reason) => return Some(missing(&reason)),
+        Err(failure) => return Some(missing(&failure.why)),
     };
     let answers = second_look_answers(&answer.text, &asked);
     let mut stored = if answers.is_empty() {
@@ -1300,6 +1348,9 @@ fn second_look(
     };
     if let Some(usage) = answer.usage.and_then(TokenUsage::stored) {
         stored["usage"] = usage;
+    }
+    if let Some(by) = agents.answered_by() {
+        stored["reviewed_by"] = by;
     }
     Some(stored)
 }
@@ -1442,6 +1493,7 @@ pub fn run_delivery_review(
     record_event(store, &record, "stage.started", json!({}))?;
     let mut fixes = Value::Null;
     let mut usage = None;
+    let mut reviewed_by = None;
     let mut judged = None;
     let result = match review_input(store, &record, request, &diff)? {
         Ok(input) => {
@@ -1466,6 +1518,7 @@ pub fn run_delivery_review(
                 }
             };
             if let Ok(review) = &review {
+                reviewed_by = reviewer.answered_by();
                 judged = second_look(store, &record, request, &diff, &input, review, reviewer);
             }
             review
@@ -1480,6 +1533,9 @@ pub fn run_delivery_review(
     });
     if let Some(usage) = usage.and_then(TokenUsage::stored) {
         stored["usage"] = usage;
+    }
+    if let Some(by) = reviewed_by {
+        stored["reviewed_by"] = by;
     }
     if let Some(judged) = judged {
         stored["second_look"] = judged;
@@ -1656,7 +1712,7 @@ fn ask(
 ) -> (Result<Value, Unanswered>, Option<TokenUsage>) {
     let answer = match reviewer.review(prompt) {
         Ok(answer) => answer,
-        Err(reason) => return (Err(Unanswered::Failed(reason)), None),
+        Err(failure) => return (Err(Unanswered::Failed(failure.why)), None),
     };
     let review = orq_core::review_report::parse_delivery_review(&answer.text)
         .map_err(|why| Unanswered::Invalid(cut(&why, INVALID_REASON_LIMIT).to_string()));

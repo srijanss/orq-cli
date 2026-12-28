@@ -39,29 +39,7 @@ fn review_from_ledger_with(
             .entry((ancestor.to_string(), descendant.to_string()))
             .or_insert_with(|| check(ancestor, descendant))
     };
-    let mut kept: Vec<(&str, &Map<String, Value>)> = Vec::new();
-    for (scope, scope_rounds) in &rounds {
-        for round in scope_rounds
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_object)
-        {
-            let (Some(start), Some(reviewed)) = (
-                round.get("start").and_then(Value::as_str),
-                round.get("head").and_then(Value::as_str),
-            ) else {
-                continue;
-            };
-            if is_commit_id(start)
-                && is_commit_id(reviewed)
-                && is_ancestor(base, start)
-                && is_ancestor(start, reviewed)
-            {
-                kept.push((scope, round));
-            }
-        }
-    }
+    let mut kept = own_rounds(&rounds, base, &mut is_ancestor);
     kept.sort_by_key(|(_, round)| {
         (
             round
@@ -90,6 +68,54 @@ fn review_from_ledger_with(
         })
         .collect();
     Some(json!({"schema_version": 1, "head_sha": last_head, "outcome": null, "rounds": rounds}))
+}
+
+/// The rounds of the ledger that reviewed the run's own commits (made on top of `base`), each with its
+/// review scope.
+fn own_rounds<'a>(
+    rounds: &'a Map<String, Value>,
+    base: &str,
+    is_ancestor: &mut impl FnMut(&str, &str) -> bool,
+) -> Vec<(&'a str, &'a Map<String, Value>)> {
+    let mut kept: Vec<(&str, &Map<String, Value>)> = Vec::new();
+    for (scope, scope_rounds) in rounds {
+        for round in scope_rounds
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+        {
+            let (Some(start), Some(reviewed)) = (
+                round.get("start").and_then(Value::as_str),
+                round.get("head").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            if is_commit_id(start)
+                && is_commit_id(reviewed)
+                && is_ancestor(base, start)
+                && is_ancestor(start, reviewed)
+            {
+                kept.push((scope, round));
+            }
+        }
+    }
+    kept
+}
+
+/// How many of the run's review rounds recorded in `worktree` were done by `model` on `harness`.
+pub(crate) fn rounds_done_by(worktree: &Path, base: &str, harness: &str, model: &str) -> usize {
+    let Some(rounds) = read_object(&worktree.join(ROUNDS_FILE)) else {
+        return 0;
+    };
+    let mut check = |ancestor: &str, descendant: &str| is_ancestor(worktree, ancestor, descendant);
+    let named = |round: &Map<String, Value>, key: &str, name: &str| {
+        round.get(key).and_then(Value::as_str) == Some(name)
+    };
+    own_rounds(&rounds, base, &mut check)
+        .into_iter()
+        .filter(|(_, round)| named(round, "reviewer", harness) && named(round, "model", model))
+        .count()
 }
 
 /// The latest report build of a run to start, shared by that run's builds, and the lock their

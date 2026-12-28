@@ -40,6 +40,11 @@ pub struct Options<'a> {
     /// setting replaces the model.
     pub implementer_sources: ImplementerSources,
     pub reviewer: ResolvedModel,
+    /// Who reviews when the reviewer's usage limit is reached: the project's own choice, or on resume the
+    /// one the paused run started with.
+    pub backup_reviewer: Option<ResolvedModel>,
+    /// The models `reviewers.allowedModels` lets review in this project; `None` allows every one.
+    pub allowed_reviewer_models: Option<Vec<String>>,
     /// The model of the implement session, its fix sessions and the review draft; the run setting fills in
     /// when it is not named, and either one replaces the implementer profile's own model.
     pub model: Option<&'a str>,
@@ -310,6 +315,9 @@ pub(crate) fn slug(text: &str) -> String {
     orq_orchestrator::feature_id(text)
 }
 
+/// The role a run records its backup reviewer under; a run without one has no such profile.
+const BACKUP_REVIEWER: &str = "backup_reviewer";
+
 fn profile(model: &ResolvedModel) -> RoleProfile {
     RoleProfile {
         harness: model.harness.clone(),
@@ -389,14 +397,17 @@ pub fn execute(options: &Options<'_>) -> Result<Report, StartError> {
             &project_id(options.project),
             &members,
         ) {
-            let stored = |role: &str, named: &ResolvedModel| match plan.from.profiles.get(role) {
-                Some(p) => ResolvedModel {
+            let recorded = |role: &str| {
+                plan.from.profiles.get(role).map(|p| ResolvedModel {
                     harness: p.harness.clone(),
                     model: p.model.clone(),
                     thinking: p.thinking.clone(),
-                },
-                None => named.clone(),
+                })
             };
+            let stored =
+                |role: &str, named: &ResolvedModel| recorded(role).unwrap_or_else(|| named.clone());
+            // Also when it had none: a backup chosen since then is for the project's next runs.
+            adjusted.backup_reviewer = recorded(BACKUP_REVIEWER);
             if !options.switch_implementer {
                 adjusted.implementer = stored("implementer", &options.implementer);
                 if let Some(p) = plan.from.profiles.get("implementer") {
@@ -763,6 +774,19 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         provider,
         repository,
     } = preflight(options, &store).map_err(refused)?;
+    // A backup that cannot review here is left out, not a refusal: the run needs it only once its
+    // reviewer's usage limit is reached.
+    let mut without_backup = options.clone();
+    let dropped_backup = options
+        .backup_reviewer
+        .as_ref()
+        .and_then(|backup| Some((backup, backup_refused(options, backup)?)));
+    let options = if dropped_backup.is_some() {
+        without_backup.backup_reviewer = None;
+        &without_backup
+    } else {
+        options
+    };
     // Read before the resumed run is marked as resumed, which ends its failure.
     let review_again_failed = resumed
         .as_ref()
@@ -825,6 +849,12 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
             ("reviewer".to_string(), profile(&options.reviewer)),
         ]
         .into_iter()
+        .chain(
+            options
+                .backup_reviewer
+                .iter()
+                .map(|backup| (BACKUP_REVIEWER.to_string(), profile(backup))),
+        )
         .collect(),
     };
     let members: Vec<String> = options.features.iter().map(|f| slug(f)).collect();
@@ -899,6 +929,10 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         if let Some(note) = record_pull_warning(&store, &record, outcome) {
             eprintln!("orq: {note}");
         }
+    }
+    if let Some((backup, why)) = &dropped_backup {
+        let note = record_dropped_backup(&store, &record, backup, why);
+        eprintln!("orq: {note}");
     }
     let finish =
         |store: &RunStore| store.finish_group_run(&record.project_id, &members, &record.run_id);
@@ -1287,6 +1321,89 @@ fn record_pull_warning(
         Ok(()) => note,
         Err(err) => format!("{note}; the run's events do not record it: {err:?}"),
     })
+}
+
+/// The event a run records when it starts without its project's backup reviewer.
+pub const BACKUP_DROPPED_EVENT: &str = "backup_reviewer.dropped";
+
+/// Why `backup` cannot take over this run's reviews, if it cannot.
+fn backup_refused(options: &Options<'_>, backup: &ResolvedModel) -> Option<String> {
+    let ResolvedModel { harness, model, .. } = backup;
+    if *harness == options.reviewer.harness && *model == options.reviewer.model {
+        return Some("it is the reviewer of this run".to_string());
+    }
+    let allowed = options.allowed_reviewer_models.as_ref();
+    if allowed.is_some_and(|allowed| !allowed.contains(model)) {
+        return Some(format!(
+            "model \"{model}\" is not in .tdd-config.json reviewers.allowedModels"
+        ));
+    }
+    let Some(program) = find_program(harness) else {
+        return Some(harness_missing(harness));
+    };
+    sandbox_refuses("backup reviewer", &program).or_else(|| {
+        orq_agents::only_reviews(harness)
+            .then(|| orq_orchestrator::check_agy(&program).err())
+            .flatten()
+    })
+}
+
+/// Records on the run why it starts without its backup reviewer, so its page can say so; a note saying
+/// it, and the event too when it cannot be written.
+fn record_dropped_backup(
+    store: &RunStore,
+    record: &RunRecord,
+    backup: &ResolvedModel,
+    why: &str,
+) -> String {
+    let ResolvedModel { harness, model, .. } = backup;
+    let message = orq_core::redact::redact(why);
+    let note = format!(
+        "the backup reviewer {harness} ({model}) cannot be used: {message}; the run goes on without it"
+    );
+    let payload = serde_json::json!({ "harness": harness, "model": model, "message": message });
+    match store.append_event(&backup_event(record, BACKUP_DROPPED_EVENT, payload)) {
+        Ok(()) => note,
+        Err(err) => format!("{note}; the run's events do not record it: {err:?}"),
+    }
+}
+
+/// The event a run records when its backup reviewer did review rounds of its session.
+pub const BACKUP_USED_EVENT: &str = "backup_reviewer.used";
+
+/// Records on the run how many of its session's review rounds the backup did, if it did any. The session's
+/// tooling moves a round to the backup only when the reviewer cannot be used, and says which not why.
+fn record_rounds_of_backup(store: &RunStore, record: &RunRecord, backup: &ResolvedModel) {
+    let ResolvedModel { harness, model, .. } = backup;
+    let rounds =
+        crate::run_evidence::rounds_done_by(&record.worktree, &record.base_sha, harness, model);
+    if rounds == 0 {
+        return;
+    }
+    let payload = serde_json::json!({ "harness": harness, "model": model, "rounds": rounds });
+    if let Err(err) = store.append_event(&backup_event(record, BACKUP_USED_EVENT, payload)) {
+        eprintln!("orq: cannot record the review rounds of the backup reviewer: {err:?}");
+    }
+}
+
+/// An event about the run's backup reviewer; a run records at most one of each kind.
+fn backup_event(
+    record: &RunRecord,
+    kind: &str,
+    payload: serde_json::Value,
+) -> orq_orchestrator::Event {
+    orq_orchestrator::Event {
+        schema_version: 1,
+        event_id: format!("{}-{kind}", record.run_id),
+        run_id: record.run_id.clone(),
+        project_id: record.project_id.clone(),
+        feature_id: record.feature_id.clone(),
+        kind: kind.to_string(),
+        stage: None,
+        attempt: 1,
+        occurred_at: crate::review::utc_now(),
+        payload,
+    }
 }
 
 /// How an unattended session's reported problem says a person has to decide something.
@@ -3845,6 +3962,7 @@ fn stages(
                     features: &features,
                     implementer: spec(&implementer),
                     reviewer: spec(&options.reviewer),
+                    backup_reviewer: options.backup_reviewer.as_ref().map(spec),
                     context: options.context,
                     exit_marker: marker,
                     // Nobody answers a run's session: it runs headless and is told never to ask.
@@ -3944,6 +4062,9 @@ fn stages(
                 settings.rebase_generated.as_deref().unwrap_or_default(),
                 "implement_and_review",
             );
+            if let Some(backup) = &options.backup_reviewer {
+                record_rounds_of_backup(store, record, backup);
+            }
             // Only now: a session ended at its limit is tidied up after like any other that failed.
             let outcome = outcome?;
             if let Some(reason) = unanswered_need(store, run_id) {
@@ -4735,40 +4856,20 @@ fn delivery_review(
             .flat_map(|(_, files)| files)
             .collect(),
     };
-    let mut agents = DeliveryAgents {
-        reviewer: delivery_reviewer(store, record, &options.reviewer),
-        second: delivery_agent(record, "second agent", implementer),
+    let named = |model: &ResolvedModel, agent| orq_orchestrator::NamedReviewer {
+        harness: model.harness.clone(),
+        model: model.model.clone(),
+        agent,
     };
+    let reviewer = |model| named(model, delivery_reviewer(store, record, model));
+    let second = delivery_agent(record, "second agent", implementer)
+        .map(|agent| Box::new(agent) as Box<dyn orq_orchestrator::DeliveryReviewer>);
+    let mut agents = orq_orchestrator::DeliveryAgents::new(
+        reviewer(&options.reviewer),
+        named(implementer, second),
+        options.backup_reviewer.as_ref().map(reviewer),
+    );
     orq_orchestrator::run_delivery_review(store, &record.run_id, &request, &mut agents).map(Some)
-}
-
-/// The agents of a delivery review: the run's reviewer, and its implementer for the second look at
-/// what the reviewer says to fix now. One that cannot be started says why.
-struct DeliveryAgents {
-    reviewer: Result<Box<dyn orq_orchestrator::DeliveryReviewer>, String>,
-    second: Result<orq_orchestrator::AgentDeliveryReviewer, String>,
-}
-
-impl orq_orchestrator::DeliveryReviewer for DeliveryAgents {
-    fn reviews(&mut self, commit: &str) {
-        if let Ok(reviewer) = &mut self.reviewer {
-            reviewer.reviews(commit);
-        }
-    }
-
-    fn review(&mut self, prompt: &str) -> Result<orq_orchestrator::ReviewerAnswer, String> {
-        self.reviewer
-            .as_mut()
-            .map_err(|why| why.clone())?
-            .review(prompt)
-    }
-
-    fn second_look(&mut self, prompt: &str) -> Result<orq_orchestrator::ReviewerAnswer, String> {
-        self.second
-            .as_mut()
-            .map_err(|why| why.clone())?
-            .second_look(prompt)
-    }
 }
 
 /// The run's reviewer for the delivery review: one that has no read-only mode runs in a lock, where of the

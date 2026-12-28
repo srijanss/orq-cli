@@ -48,6 +48,7 @@ fn prompt(reopened: &[&str]) -> String {
         features: &["run-feature"],
         implementer: spec("claude", "opus"),
         reviewer: spec("pi", "kimi-k3"),
+        backup_reviewer: None,
         context: None,
         exit_marker: None,
         attended: false,

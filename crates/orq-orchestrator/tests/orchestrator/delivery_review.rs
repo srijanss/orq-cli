@@ -10,14 +10,14 @@ use std::time::Duration;
 use orq_orchestrator::{
     delivery_review_files, fix_now_findings, land_on_target_reviewed, review_ready_message,
     run_delivery_review, AgentDeliveryReviewer, DeliveryReviewOutcome, DeliveryReviewRequest,
-    DeliveryReviewer, Event, Landing, ReviewerAgent, ReviewerAnswer,
+    DeliveryReviewer, Event, Landing, ReviewFailure, ReviewerAgent, ReviewerAnswer,
 };
 use serde_json::{json, Value};
 
 use crate::support::{append_event, commit_file, git, repo_world, RepoWorld as World};
 
 /// A repository on `main` with a linked worktree on `fix--COM-02` holding one commit of its own.
-fn world(tag: &str) -> World {
+pub(crate) fn world(tag: &str) -> World {
     repo_world("orq-delivery-review", tag, Default::default())
 }
 
@@ -37,14 +37,17 @@ impl FakeReviewer {
 }
 
 impl DeliveryReviewer for FakeReviewer {
-    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
         self.prompts.push(prompt.to_string());
         let answer = if self.answers.is_empty() {
             Err("the fake reviewer has no more answers".to_string())
         } else {
             self.answers.remove(0)
         };
-        answer.map(|text| ReviewerAnswer { text, usage: None })
+        Ok(ReviewerAnswer {
+            text: answer?,
+            usage: None,
+        })
     }
 }
 
@@ -131,7 +134,7 @@ fn land_run(w: &World, run: &str, reviewer: &mut FakeReviewer) -> Landing<String
     .unwrap()
 }
 
-fn stored(w: &World) -> Value {
+pub(crate) fn stored(w: &World) -> Value {
     let bytes = w
         .store
         .read_run_file("run-1", "delivery-review.json", 1 << 20)
@@ -734,7 +737,11 @@ fn the_final_diff_names_a_deleted_file_without_its_lines() {
 // ---------------------------------------------------------------- the reviewer agent's process
 
 /// A pi delivery reviewer whose program is a script of `body`, in a scratch folder of its own.
-fn pi_reviewer(tag: &str, body: &str, timeout: Duration) -> (AgentDeliveryReviewer, PathBuf) {
+pub(crate) fn pi_reviewer(
+    tag: &str,
+    body: &str,
+    timeout: Duration,
+) -> (AgentDeliveryReviewer, PathBuf) {
     let dir = orq_test_support::process_temp_dir().join(format!("delivery-reviewer-{tag}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -768,7 +775,7 @@ fn process_is_alive(pid: &str) -> bool {
 fn review_error(reviewer: &mut AgentDeliveryReviewer) -> String {
     match reviewer.review("the prompt") {
         Ok(answer) => panic!("the review answered: {}", answer.text),
-        Err(reason) => reason,
+        Err(failure) => failure.why,
     }
 }
 
@@ -880,7 +887,7 @@ fn an_answer_without_end_is_stopped_at_the_size_limit() {
 }
 
 /// A finding in `area` the reviewer judged `severity`, with what to do about it.
-fn acted_finding(area: &str, severity: &str, action: &str, why: &str) -> Value {
+pub(crate) fn acted_finding(area: &str, severity: &str, action: &str, why: &str) -> Value {
     json!({
         "area": area,
         "severity": severity,
@@ -895,7 +902,7 @@ fn acted_finding(area: &str, severity: &str, action: &str, why: &str) -> Value {
 }
 
 /// An answer in the summary-and-recommendation form, with no overall verdict of its own.
-fn recommended_answer(recommendation: &str, findings: Value) -> String {
+pub(crate) fn recommended_answer(recommendation: &str, findings: Value) -> String {
     let mut answer: Value = serde_json::from_str(&answer("ready", findings)).unwrap();
     let fields = answer.as_object_mut().unwrap();
     fields.remove("verdict");
@@ -1478,11 +1485,11 @@ struct FakeAgents<Second> {
 }
 
 impl<Second: DeliveryReviewer> DeliveryReviewer for FakeAgents<Second> {
-    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
         self.reviewer.review(prompt)
     }
 
-    fn second_look(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn second_look(&mut self, prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
         self.second.review(prompt)
     }
 }
@@ -1501,7 +1508,7 @@ fn fix_now_review<Second>(second: Second) -> FakeAgents<Second> {
 }
 
 /// The run's detail after `agents` reviewed the run.
-fn reviewed_detail(w: &World, agents: &mut dyn DeliveryReviewer) -> String {
+pub(crate) fn reviewed_detail(w: &World, agents: &mut dyn DeliveryReviewer) -> String {
     match run_delivery_review(&w.store, "run-1", &request(), agents).unwrap() {
         DeliveryReviewOutcome::Reviewed(review) => review.detail().unwrap(),
         outcome => panic!("{outcome:?}"),
@@ -1827,13 +1834,17 @@ fn json_mode_of(harness: &str) -> String {
 }
 
 /// A pi reviewer that prints the events of `sessions`, as `json_session` does.
-fn pi_events(tag: &str, sessions: &[Vec<String>]) -> AgentDeliveryReviewer {
+pub(crate) fn pi_events(tag: &str, sessions: &[Vec<String>]) -> AgentDeliveryReviewer {
     json_session("pi", tag, sessions)
 }
 
 /// A reviewer of `harness` that prints the lines of `sessions`, one session per time it is asked for
 /// them in its own JSON mode; asked without it, it answers `the-answer` in plain text.
-fn json_session(harness: &str, tag: &str, sessions: &[Vec<String>]) -> AgentDeliveryReviewer {
+pub(crate) fn json_session(
+    harness: &str,
+    tag: &str,
+    sessions: &[Vec<String>],
+) -> AgentDeliveryReviewer {
     let (mut reviewer, dir) = pi_reviewer(
         tag,
         &format!(
@@ -2099,11 +2110,11 @@ struct Skipping {
 }
 
 impl DeliveryReviewer for Skipping {
-    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
         self.review.review(prompt)
     }
 
-    fn second_look(&mut self, _prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn second_look(&mut self, _prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
         let answers: Vec<Value> = self
             .asked
             .iter()

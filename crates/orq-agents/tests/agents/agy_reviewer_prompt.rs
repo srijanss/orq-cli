@@ -3,7 +3,7 @@
 
 use orq_agents::{adapter_for, AdapterError, ImplementRequest, ModelSpec};
 
-fn spec(harness: &str, model: &str) -> ModelSpec {
+pub(crate) fn spec(harness: &str, model: &str) -> ModelSpec {
     ModelSpec {
         harness: harness.to_string(),
         model: model.to_string(),
@@ -11,11 +11,12 @@ fn spec(harness: &str, model: &str) -> ModelSpec {
     }
 }
 
-fn request(reviewer_model: &str) -> ImplementRequest<'static> {
+pub(crate) fn request(reviewer_model: &str) -> ImplementRequest<'static> {
     ImplementRequest {
         features: &["COM-01"],
         implementer: spec("claude", "opus"),
         reviewer: spec("agy", reviewer_model),
+        backup_reviewer: None,
         context: None,
         exit_marker: None,
         attended: false,

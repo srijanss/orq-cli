@@ -6,7 +6,7 @@ use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
     check_answer_reaches_session, claim_send_back, land_on_target_reviewed, plan_resume,
     run_delivery_review, send_back_delivery_review, DeliveryReviewOutcome, DeliveryReviewRequest,
-    DeliveryReviewer, Landing, ReviewerAnswer,
+    DeliveryReviewer, Landing, ReviewFailure, ReviewerAnswer,
 };
 use serde_json::{json, Value};
 
@@ -30,7 +30,7 @@ fn world(tag: &str, delivery: Delivery) -> World {
 struct Answers(Vec<String>);
 
 impl DeliveryReviewer for Answers {
-    fn review(&mut self, _prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn review(&mut self, _prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
         Ok(ReviewerAnswer {
             text: self.0.remove(0),
             usage: None,

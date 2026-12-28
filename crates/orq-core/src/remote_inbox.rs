@@ -4496,9 +4496,10 @@ fn save_project_settings(
         audit(Outcome::Refused, Some("remote actions are off"));
         return error(404, "not found");
     }
-    const KEYS: [&str; 16] = [
+    const KEYS: [&str; 17] = [
         "implementer",
         "reviewer",
+        "backup_reviewer",
         "delivery",
         "max_active_runs",
         "min_free_disk_gb",
@@ -4520,8 +4521,8 @@ fn save_project_settings(
     }
     let fields = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
     // A role is null (reset) or exactly {harness, model} with an optional effort, a string or null.
-    let agent = |role: &str| -> Option<Option<ProjectAgent>> {
-        match fields.get(role)? {
+    let read_agent = |agent: &Value| -> Option<Option<ProjectAgent>> {
+        match agent {
             Value::Null => Some(None),
             Value::Object(agent)
                 if agent
@@ -4543,6 +4544,7 @@ fn save_project_settings(
             _ => None,
         }
     };
+    let agent = |role: &str| read_agent(fields.get(role)?);
     // A limit is null (no limit) or a whole number; its range is checked once the body is read.
     let limit = |key: &str| -> Option<Option<u64>> {
         match fields.get(key)? {
@@ -4610,11 +4612,35 @@ fn save_project_settings(
             "Free disk needed to start must be empty or 1 to 500 GB",
         );
     };
-    let chosen: Vec<(&str, &ProjectAgent)> =
-        [("implementer", &implementer), ("reviewer", &reviewer)]
-            .into_iter()
-            .filter_map(|(role, agent)| agent.as_ref().map(|agent| (role, agent)))
-            .collect();
+    let stored = || provider.and_then(|provider| provider.project_settings(id).ok().flatten());
+    // Left out, as an older page saves, the backup that is stored is kept.
+    let backup_named = fields.get("backup_reviewer").is_some();
+    let backup_reviewer = if backup_named {
+        agent("backup_reviewer")
+    } else {
+        let kept = stored().map(|current| current["backup_reviewer"]["project"].clone());
+        read_agent(&kept.unwrap_or(Value::Null))
+    };
+    let Some(backup_reviewer) = backup_reviewer else {
+        audit(Outcome::Refused, Some("bad request body"));
+        return error(400, "the request body is not one this action takes");
+    };
+    let chosen: Vec<(&str, &ProjectAgent)> = [
+        ("implementer", &implementer),
+        ("reviewer", &reviewer),
+        // Offered what a reviewer is.
+        (
+            "reviewer",
+            if backup_named {
+                &backup_reviewer
+            } else {
+                &None
+            },
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(role, agent)| agent.as_ref().map(|agent| (role, agent)))
+    .collect();
     // Resetting every role names no agent, so it needs nothing offered.
     if !chosen.is_empty() {
         let options = match provider.map(|provider| provider.setting_options()) {
@@ -4643,6 +4669,25 @@ fn save_project_settings(
         if !chosen.iter().all(takes) {
             audit(Outcome::Refused, Some("not an offered effort"));
             return error(422, "That effort is not one this harness takes");
+        }
+    }
+    if let Some(backup) = &backup_reviewer {
+        // With no reviewer of its own, the project uses the one its runs fall back to.
+        // The effort does not count: the usage limit is the same.
+        let same = match &reviewer {
+            Some(reviewer) => backup.harness == reviewer.harness && backup.model == reviewer.model,
+            None => stored().is_some_and(|current| {
+                let fallback = &current["reviewer"]["fallback"];
+                fallback["harness"] == backup.harness.as_str()
+                    && fallback["model"] == backup.model.as_str()
+            }),
+        };
+        if same {
+            audit(Outcome::Refused, Some("the backup is the reviewer itself"));
+            return error(
+                422,
+                "The backup reviewer must be another one than the reviewer",
+            );
         }
     }
     // The queue's window is absent or null (any time) or `HH:MM-HH:MM`; stopping on failure is off unless true.
@@ -4777,6 +4822,7 @@ fn save_project_settings(
     let settings = ProjectSettings {
         implementer,
         reviewer,
+        backup_reviewer,
         delivery,
         max_active_runs,
         min_free_disk_gb,

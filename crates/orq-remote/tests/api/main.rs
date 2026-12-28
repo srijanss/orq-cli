@@ -22,6 +22,7 @@ mod after_merge_release;
 mod agy_reviewer;
 mod api_responses_redacted;
 mod authorization;
+mod backup_reviewer;
 mod delivery_review_send_back;
 mod draft_with_claude;
 mod failed_run_merged_mr_lands;

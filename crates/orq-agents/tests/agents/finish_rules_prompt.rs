@@ -25,6 +25,7 @@ fn implement_request<'a>(
         features: &["COM-01"],
         implementer: spec(harness, model),
         reviewer: spec("pi", "openai/gpt-6-astra"),
+        backup_reviewer: None,
         context: None,
         exit_marker: Some("/logs/implement.done"),
         attended,

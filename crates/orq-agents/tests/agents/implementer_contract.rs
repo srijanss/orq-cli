@@ -18,6 +18,7 @@ fn request<'a>(harness: &str, model: &str, features: &'a [&'a str]) -> Implement
         features,
         implementer: spec(harness, model),
         reviewer: spec("pi", "kimi-k3"),
+        backup_reviewer: None,
         context: None,
         exit_marker: None,
         attended: false,

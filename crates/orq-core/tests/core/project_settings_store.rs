@@ -523,6 +523,27 @@ fn sending_finished_runs_back_is_saved_and_an_older_database_reads_it_as_off() {
 }
 
 #[test]
+fn a_backup_reviewer_is_saved_and_an_older_database_reads_it_as_none() {
+    let (mut store, db) = open("backup-reviewer");
+    let alpha = Path::new("/work/alpha");
+    let chosen = ProjectSettings {
+        backup_reviewer: Some(agent("agy", "Gemini Neon", Some("high"))),
+        ..ProjectSettings::default()
+    };
+    store.save_project_settings(alpha, 0, &chosen).unwrap();
+    assert_eq!(store.project_settings(alpha).unwrap().settings, chosen);
+    drop(store);
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("ALTER TABLE project_settings DROP COLUMN backup_reviewer_harness; ALTER TABLE project_settings DROP COLUMN backup_reviewer_model; ALTER TABLE project_settings DROP COLUMN backup_reviewer_effort;")
+        .unwrap();
+    conn.pragma_update(None, "user_version", 22).unwrap();
+    drop(conn);
+    let older = Store::read_project_settings(&db, alpha).unwrap().settings;
+    assert_eq!(older, ProjectSettings::default());
+}
+
+#[test]
 fn pulling_the_target_before_runs_is_on_by_default_and_saved_off() {
     let (mut store, db) = open("pull-target");
     let alpha = Path::new("/work/alpha");

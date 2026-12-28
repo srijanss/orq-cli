@@ -5,6 +5,7 @@ mod accept;
 mod agy_lock;
 mod agy_project;
 mod agy_review;
+mod backup_reviewer;
 mod checkpoint;
 mod child_groups;
 mod ci_fix;
@@ -71,6 +72,7 @@ pub use accept::{
 };
 pub use agy_lock::{probe_agy_lock, AGY_LOCK_PROBE};
 pub use agy_review::{agy_models, check_agy, AgyDeliveryReviewer};
+pub use backup_reviewer::{DeliveryAgents, LostAccess, NamedReviewer, ReviewFailure};
 pub use checkpoint::{
     carry_conflict, latest_checkpoint, pause_at_boundary, record_checkpoint,
     record_rebase_finished_by_hand, validate_checkpoint, Checkpoint,

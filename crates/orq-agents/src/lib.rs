@@ -107,6 +107,8 @@ pub struct ImplementRequest<'a> {
     pub features: &'a [&'a str],
     pub implementer: ModelSpec,
     pub reviewer: ModelSpec,
+    /// Who reviews when the reviewer's usage limit is reached; the session hands it to each review round.
+    pub backup_reviewer: Option<ModelSpec>,
     /// Free text appended to the request for this run.
     pub context: Option<&'a str>,
     /// A file the session creates as its very last step, so orq can close it; `None` asks for nothing.
@@ -1127,6 +1129,22 @@ fn chore_wording(features: &[&str]) -> Result<String, AdapterError> {
     ))
 }
 
+/// How the session hands the run's backup reviewer to the review rounds it starts.
+fn backup_reviewer_wording(backup: &ModelSpec) -> Result<String, AdapterError> {
+    if !only_reviews(&backup.harness) {
+        adapter_for(&backup.harness)?;
+    }
+    reviewer_model_for_prompt(backup)?;
+    let mut named = serde_json::json!({"reviewer": backup.harness, "model": backup.model});
+    if let Some(thinking) = &backup.thinking {
+        plain("backup reviewer thinking", thinking)?;
+        named["thinking"] = serde_json::json!(thinking);
+    }
+    Ok(format!(
+        "\n\nBackup reviewer: pass backup={named} on every start_review call you make, next to the reviewer named above, also when the skill does not mention it. The review tool itself moves a round to the backup when the reviewer's usage limit is reached; do not start a round on the backup yourself."
+    ))
+}
+
 fn implement_prompt(
     harness: &'static str,
     command: &str,
@@ -1177,6 +1195,9 @@ fn implement_prompt(
         plain("reviewer thinking", thinking)?;
         prompt.push_str(" --thinking ");
         prompt.push_str(thinking);
+    }
+    if let Some(backup) = &request.backup_reviewer {
+        prompt.push_str(&backup_reviewer_wording(backup)?);
     }
     if let Some(again) = &request.review_again {
         prompt.push_str(if again.failed {

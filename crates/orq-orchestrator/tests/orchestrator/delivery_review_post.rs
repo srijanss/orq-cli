@@ -7,7 +7,7 @@ use std::time::Duration;
 use orq_core::review_report::DELIVERY_REVIEW_AREAS;
 use orq_orchestrator::{
     post_delivery_review, run_delivery_review, stored_delivery_review, DeliveryReviewRequest,
-    DeliveryReviewer, ReviewerAnswer, RunRecord, RunStore,
+    DeliveryReviewer, ReviewFailure, ReviewerAnswer, RunRecord, RunStore,
 };
 use orq_test_support::{FakeProvider, ProviderCall};
 use serde_json::{json, Value};
@@ -25,7 +25,7 @@ struct World {
 struct Answers(String);
 
 impl DeliveryReviewer for Answers {
-    fn review(&mut self, _prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn review(&mut self, _prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
         Ok(ReviewerAnswer {
             text: self.0.clone(),
             usage: None,

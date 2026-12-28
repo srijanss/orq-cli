@@ -16,6 +16,7 @@ fn request<'a>(continuing: Option<Continuing<'a>>) -> ImplementRequest<'a> {
         features: &["COM-01"],
         implementer: spec("claude", "opus"),
         reviewer: spec("pi", "kimi-k3"),
+        backup_reviewer: None,
         context: None,
         exit_marker: Some("/logs/implement.done"),
         attended: false,

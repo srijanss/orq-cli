@@ -325,6 +325,9 @@ pub struct ProjectAgent {
 pub struct ProjectSettings {
     pub implementer: Option<ProjectAgent>,
     pub reviewer: Option<ProjectAgent>,
+    /// Does the reviews once the reviewer's usage limit is reached. Unset is none: there is no
+    /// machine-wide default, as a backup sends the project's code to another company.
+    pub backup_reviewer: Option<ProjectAgent>,
     pub delivery: Delivery,
     /// How many of the project's runs may be active at once; unset is no limit.
     pub max_active_runs: Option<u8>,
@@ -359,6 +362,7 @@ impl Default for ProjectSettings {
         ProjectSettings {
             implementer: None,
             reviewer: None,
+            backup_reviewer: None,
             delivery: Delivery::default(),
             max_active_runs: None,
             min_free_disk_gb: None,
@@ -435,6 +439,7 @@ pub(crate) fn check(settings: &ProjectSettings) -> Result<()> {
     let roles = [
         ("implementer", &settings.implementer),
         ("reviewer", &settings.reviewer),
+        ("backup reviewer", &settings.backup_reviewer),
     ];
     for (role, agent) in roles {
         let Some(agent) = agent else { continue };

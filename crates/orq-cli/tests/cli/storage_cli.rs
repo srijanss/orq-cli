@@ -156,6 +156,7 @@ fn database_from_before_pins_were_removed(s: &Sandbox, pins: &[&str]) -> rusqlit
          ALTER TABLE project_settings DROP COLUMN design_reviewer_harness; ALTER TABLE project_settings DROP COLUMN design_reviewer_model; ALTER TABLE project_settings DROP COLUMN design_reviewer_effort; \
          ALTER TABLE project_settings DROP COLUMN design_verifier_harness; ALTER TABLE project_settings DROP COLUMN design_verifier_model; ALTER TABLE project_settings DROP COLUMN design_verifier_effort; \
          ALTER TABLE project_settings DROP COLUMN delivery_review; ALTER TABLE project_settings DROP COLUMN resume_stopped_runs; ALTER TABLE project_settings DROP COLUMN send_back_finished_runs; \
+         ALTER TABLE project_settings DROP COLUMN backup_reviewer_harness; ALTER TABLE project_settings DROP COLUMN backup_reviewer_model; ALTER TABLE project_settings DROP COLUMN backup_reviewer_effort; \
          ALTER TABLE run_queue RENAME TO run_queue_old; ALTER TABLE run_queue_paused RENAME TO run_queue_paused_old; \
          ALTER TABLE todos RENAME TO todos_old; ALTER TABLE queue_wishes RENAME TO queue_wishes_old; \
          ALTER TABLE push_subscriptions RENAME TO push_subscriptions_old; ALTER TABLE push_kinds RENAME TO push_kinds_old; \

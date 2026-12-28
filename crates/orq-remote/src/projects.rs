@@ -426,6 +426,7 @@ fn delivery_review_shown(
         serde_json::json!({
             "status": looked["status"],
             "reason": looked["reason"],
+            "reviewed_by": looked["reviewed_by"],
             "usage": looked["usage"],
             "worth_fixing": delivered.worth_fixing(),
         })
@@ -477,6 +478,7 @@ fn delivery_review_shown(
     let shown = serde_json::json!({
         "status": stored["status"],
         "reason": stored["reason"],
+        "reviewed_by": stored["reviewed_by"],
         "summary": review["summary"],
         "recommendation": review["recommendation"],
         "recommendation_reason": review["recommendation_reason"],
@@ -2054,6 +2056,8 @@ impl StoreProjects {
         let mut answer = serde_json::json!({
             "implementer": role(&stored.settings.implementer, AgentRole::Implementer),
             "reviewer": role(&stored.settings.reviewer, AgentRole::Reviewer),
+            // No fallback: a backup is never used unless the project chose it.
+            "backup_reviewer": { "project": chosen_agent(&stored.settings.backup_reviewer), "fallback": null },
             "delivery": stored.settings.delivery.as_str(),
             "max_active_runs": stored.settings.max_active_runs,
             "min_free_disk_gb": stored.settings.min_free_disk_gb,
@@ -4325,6 +4329,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 if event.kind == "target.pull_warning" {
                     listed["target_pull"] = target_pull_shown(&event.payload);
                 }
+                if event.kind.starts_with("backup_reviewer.") {
+                    listed["backup_reviewer"] = backup_reviewer_shown(&event.payload);
+                }
                 if event.kind == "target.pushed" {
                     listed["pushed"] = serde_json::json!({"remote": event.payload["remote"], "target": event.payload["target"]});
                 }
@@ -4352,10 +4359,13 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if let Some(answer) = resume_answer(&events, &self.roots.state, &logs_dir) {
             shown["answer"] = answer.into();
         }
-        // The implementer the run used: its effort and model, and where each came from when the run recorded it,
-        // redacted: the model and effort can come from a flag, a setting or ledger text.
-        if let Some(implementer) = record.profiles.get("implementer") {
-            let mut value = serde_json::to_value(implementer).unwrap_or_default();
+        // The implementer and reviewer the run used: effort and model, and where each came from when the run
+        // recorded it, redacted: the model and effort can come from a flag, a setting or ledger text.
+        for role in ["implementer", "reviewer"] {
+            let Some(agent) = record.profiles.get(role) else {
+                continue;
+            };
+            let mut value = serde_json::to_value(agent).unwrap_or_default();
             if let Some(fields) = value.as_object_mut() {
                 for field in fields.values_mut() {
                     if let Some(text) = field.as_str() {
@@ -4363,7 +4373,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                     }
                 }
             }
-            shown["implementer"] = value;
+            shown[role] = value;
         }
         add_dirty_files(&mut shown, dirty_files(&events, summary.phase).as_deref());
         // The run's events are read already; only the runs it resumed are read for these.
@@ -4606,6 +4616,18 @@ fn target_pull_shown(payload: &serde_json::Value) -> serde_json::Value {
             .to_string()
     };
     serde_json::json!({ "outcome": text("outcome"), "message": orq_core::redact::redact(&text("message")) })
+}
+
+/// What the run page shows of a backup reviewer's event: which reviewer it is, and why the run went on
+/// without it or how many review rounds it did, its text redacted. Anything else the payload holds is left out.
+fn backup_reviewer_shown(payload: &serde_json::Value) -> serde_json::Value {
+    let text = |key: &str| payload[key].as_str().map(orq_core::redact::redact);
+    serde_json::json!({
+        "harness": text("harness"),
+        "model": text("model"),
+        "message": text("message"),
+        "rounds": payload["rounds"].as_u64(),
+    })
 }
 
 /// How many lines a failure's excerpt holds at most.

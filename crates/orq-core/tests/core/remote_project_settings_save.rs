@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 struct Fake {
     saved: RefCell<Vec<(String, u64, ProjectSettings)>>,
     options: Result<Option<Value>, String>,
+    /// The project's settings as they are read.
+    stored: Option<Value>,
 }
 
 impl ProjectsProvider for Fake {
@@ -25,6 +27,10 @@ impl ProjectsProvider for Fake {
 
     fn setting_options(&self) -> Result<Option<Value>, String> {
         self.options.clone()
+    }
+
+    fn project_settings(&self, _id: &str) -> Result<Option<Value>, String> {
+        Ok(self.stored.clone())
     }
 
     fn save_project_settings(
@@ -68,6 +74,7 @@ fn fake() -> Fake {
         options: Ok(Some(
             json!([{"harness": "claude", "models": ["opus", "sonnet"], "efforts": ["low", "high"]}, {"harness": "pi", "models": ["kimi"]}]),
         )),
+        stored: None,
     }
 }
 
@@ -280,6 +287,7 @@ fn only_an_offered_harness_model_and_effort_are_saved_and_a_reset_needs_no_optio
     let none = Fake {
         saved: RefCell::new(Vec::new()),
         options: Ok(None),
+        stored: None,
     };
     assert_eq!(
         save(&roots, &none, "alpha", reset).0,
@@ -294,6 +302,7 @@ fn only_an_offered_harness_model_and_effort_are_saved_and_a_reset_needs_no_optio
     let failing = Fake {
         saved: RefCell::new(Vec::new()),
         options: Err("cannot run /usr/bin/pi".into()),
+        stored: None,
     };
     assert_eq!(
         save(&roots, &failing, "alpha", whole()),
@@ -309,6 +318,63 @@ fn only_an_offered_harness_model_and_effort_are_saved_and_a_reset_needs_no_optio
         ]
         .concat()
     );
+}
+
+#[test]
+fn a_backup_reviewer_is_saved_unless_it_is_not_offered_or_is_the_reviewer_itself() {
+    let roots = roots("backup", true);
+    let kimi = json!({"harness": "pi", "model": "kimi"});
+    let opus = json!({"harness": "claude", "model": "opus", "effort": "high"});
+    let fake = Fake {
+        // What a run uses when the project names no reviewer, and a backup saved earlier.
+        stored: Some(json!({
+            "reviewer": {"project": null, "fallback": kimi},
+            "backup_reviewer": {"project": opus, "fallback": null},
+        })),
+        ..fake()
+    };
+    let with = |reviewer: &Value, backup: &Value| {
+        let mut body = whole();
+        body["reviewer"] = reviewer.clone();
+        body["backup_reviewer"] = backup.clone();
+        body
+    };
+    let same = "The backup reviewer must be another one than the reviewer";
+    let opus_low = json!({"harness": "claude", "model": "opus", "effort": "low"});
+    let mut left_out = whole();
+    left_out["reviewer"] = opus_low.clone();
+    for (body, why) in [
+        (with(&kimi, &kimi), same),
+        (with(&opus_low, &opus), same),
+        // The reviewer a run falls back to.
+        (with(&json!(null), &kimi), same),
+        // The backup that is kept.
+        (left_out, same),
+        (
+            with(&kimi, &json!({"harness": "codex", "model": "sonnet"})),
+            "That harness or model is not one this machine offers",
+        ),
+    ] {
+        assert_eq!(
+            save(&roots, &fake, "alpha", body.clone()),
+            (422, json!({"error": why})),
+            "{body}"
+        );
+    }
+    assert!(fake.saved.borrow().is_empty());
+
+    let kept = whole();
+    for body in [with(&kimi, &opus), kept, with(&kimi, &json!(null))] {
+        assert_eq!(save(&roots, &fake, "alpha", body.clone()).0, 200, "{body}");
+    }
+    let saved = fake.saved.into_inner();
+    let backups: Vec<_> = saved.into_iter().map(|s| s.2.backup_reviewer).collect();
+    let opus = Some(ProjectAgent {
+        harness: "claude".into(),
+        model: "opus".into(),
+        effort: Some("high".into()),
+    });
+    assert_eq!(backups, [opus.clone(), opus, None]);
 }
 
 #[test]

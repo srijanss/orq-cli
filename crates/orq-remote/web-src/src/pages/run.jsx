@@ -403,17 +403,16 @@ function endingFindingsOf(run) {
     });
 }
 
-// Where a run's implementer effort or model came from, as the run recorded it.
+// Where the effort or model of a run's agent came from, as the run recorded it.
 const CHOICE_SOURCES = { flag: "the run's flag", setting: "the run's setting", feature: "the feature", profile: "the profile" };
 
-// The implementer a run used, under its title: harness and model, then its effort, each with where it came from
-// when the run recorded that. Nothing for a run without an implementer profile.
-function RunImplementer({ run }) {
-  const implementer = run.implementer;
-  if (implementer === null || typeof implementer !== "object" || typeof implementer.harness !== "string" || typeof implementer.model !== "string") return null;
+// An agent a run used (its implementer or reviewer), under its title: harness and model, then its effort, each with
+// where it came from when the run recorded that. Nothing for a run that recorded no such agent.
+function RunAgent({ title, agent, ...data }) {
+  if (agent === null || typeof agent !== "object" || typeof agent.harness !== "string" || typeof agent.model !== "string") return null;
   const from = (source) => typeof source === "string" && Object.hasOwn(CHOICE_SOURCES, source) ? " (from " + CHOICE_SOURCES[source] + ")" : "";
-  const effort = typeof implementer.thinking === "string" ? ", effort " + implementer.thinking + from(implementer.thinking_source) : "";
-  return <p className="feature-detail-sub run-detail-sub" data-run-implementer>{"Implementer: " + implementer.harness + " " + implementer.model + from(implementer.model_source) + effort}</p>;
+  const effort = typeof agent.thinking === "string" ? ", effort " + agent.thinking + from(agent.thinking_source) : "";
+  return <p className="feature-detail-sub run-detail-sub" {...data}>{title + ": " + agent.harness + " " + agent.model + from(agent.model_source) + effort}</p>;
 }
 
 // At the top of a blocked or failed run's summary: why it ended, in the error style, with the findings an escalated
@@ -565,6 +564,35 @@ function TargetPullNotes({ events, target }) {
           {branch + " was not pulled before this run started: " + event.target_pull.message + ". It started from the local " + branch + "."}
         </p>
       ))}
+    </div>
+  );
+}
+
+// The run's backup reviewer, on its timeline: why the run went on without it, or how many review rounds it did.
+function BackupReviewerNotes({ events }) {
+  const about = events.filter((event) => event.backup_reviewer && typeof event.backup_reviewer === "object" && typeof event.backup_reviewer.harness === "string" && typeof event.backup_reviewer.model === "string");
+  if (about.length === 0) return null;
+  return (
+    <div className="target-pull-notes">
+      {about.map((event) => {
+        const { harness, model, message, rounds } = event.backup_reviewer;
+        const name = "The backup reviewer " + harness + " " + model;
+        if (typeof message === "string") {
+          return (
+            <p key={event.event_id} className="error-text" role="note" data-run-backup-reviewer="dropped">
+              <Icon name="alert" size={16} />
+              {name + " cannot be used: " + message + ". The run goes on without it."}
+            </p>
+          );
+        }
+        if (!Number.isInteger(rounds)) return null;
+        return (
+          <p key={event.event_id} className="run-action-note" role="note" data-run-backup-reviewer="used">
+            <Icon name="eye" size={16} />
+            {name + " did " + rounds + (rounds === 1 ? " review round" : " review rounds") + ", as the reviewer had reached a limit or lost its access."}
+          </p>
+        );
+      })}
     </div>
   );
 }
@@ -999,6 +1027,7 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
       <div className="feature-panel" id="run-panel-timeline" role="tabpanel" aria-labelledby="run-tab-timeline" hidden={tab !== "timeline"}>
         <SetAsideNotes events={all} />
         <TargetPullNotes events={all} target={run.target_branch} />
+        <BackupReviewerNotes events={all} />
         <PushedNotes events={all} />
         {all.length === 0 ? <p>No events recorded.</p> : <RunSteps runId={run.run_id} events={all} rounds={rounds} running={run.state === "running"} ended={runEnded(run.state, all)} failedRun={run.state === "failed"} onLogs={openLog} />}
       </div>
@@ -1044,7 +1073,8 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
             </p>
           )}
           {typeof run.ledger_kind === "string" ? <p className="feature-detail-sub run-detail-sub" data-run-ledger-kind>{"Kind: " + ledgerKindOf(run.ledger_kind)}</p> : null}
-          <RunImplementer run={run} />
+          <RunAgent title="Implementer" agent={run.implementer} data-run-implementer />
+          <RunAgent title="Reviewer" agent={run.reviewer} data-run-reviewer />
         </div>
       </div>
       {review === null ? null : <DeliveryReview review={review} runId={run.run_id} control={control} note={note} setNote={setNote} />}

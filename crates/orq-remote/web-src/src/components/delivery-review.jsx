@@ -224,6 +224,14 @@ function worthFixing(review) {
   return count === 0 ? "none to fix now" : count + " to fix now";
 }
 
+// Who did the review or its second look and, when that was the project's backup reviewer, why.
+function ReviewedBy({ title, by }) {
+  if (by === null || typeof by !== "object" || typeof by.harness !== "string" || typeof by.model !== "string") return null;
+  const backup = by.backup === true;
+  const why = backup ? ", the backup reviewer" + (typeof by.why === "string" ? ", because " + by.why : "") : "";
+  return <p className="muted" data-reviewed-by={backup ? "backup" : "reviewer"}>{title + " by " + by.harness + " " + by.model + why}</p>;
+}
+
 export function DeliveryReview({ review, runId, control, note, setNote }) {
   if (review.status === "unavailable") {
     return (
@@ -276,6 +284,8 @@ function Reviewed({ review, runId, control, note, setNote }) {
   return (
     <section className="delivery-review" data-delivery-review aria-label="Delivery review">
       <h3>Delivery review</h3>
+      <ReviewedBy title="Reviewed" by={review.reviewed_by} />
+      <ReviewedBy title="Second look" by={looked?.reviewed_by} />
       {recommended ? (
         <DeliverySummary summary={review.summary} recommendation={review.recommendation} reason={review.recommendation_reason} worth={worthFixing(review)} />
       ) : (

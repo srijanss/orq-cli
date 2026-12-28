@@ -24,7 +24,7 @@ export function parseProjectSettings(data) {
   const settings = data && data.settings;
   const role = (entry) => entry !== null && typeof entry === "object" && (entry.project === null || isPicked(entry.project)) && (entry.fallback === null || isPicked(entry.fallback));
   const limit = (value, range) => value === undefined || value === null || (Number.isInteger(value) && value >= range[0] && value <= range[1]);
-  const ok = settings && typeof settings === "object" && role(settings.implementer) && role(settings.reviewer) && (settings.delivery === "push" || DELIVERIES.some(([value]) => value === settings.delivery)) && Number.isInteger(settings.revision) && settings.revision >= 0
+  const ok = settings && typeof settings === "object" && role(settings.implementer) && role(settings.reviewer) && (settings.backup_reviewer === undefined || role(settings.backup_reviewer)) && (settings.delivery === "push" || DELIVERIES.some(([value]) => value === settings.delivery)) && Number.isInteger(settings.revision) && settings.revision >= 0
     && limit(settings.max_active_runs, ACTIVE_RUNS_RANGE) && limit(settings.min_free_disk_gb, FREE_DISK_RANGE)
     && (settings.test_time_limit_minutes === undefined || settings.test_time_limit_minutes === null || (Number.isInteger(settings.test_time_limit_minutes) && settings.test_time_limit_minutes > 0))
     && (settings.queue_hours === undefined || settings.queue_hours === null || typeof settings.queue_hours === "string")
@@ -165,8 +165,10 @@ function SettingsToggle({ checked, disabled, onChange, text, ...data }) {
   );
 }
 
-// What a role's field is while the project leaves the role to the machine: "Machine default (opus)".
-function machineDefault(fallback, key) {
+// What a role's field is while the project chose nothing for the role: "Machine default (opus)", or "None" for
+// the backup reviewer, which has no machine default.
+function unchosen(role, fallback, key) {
+  if (role === BACKUP_REVIEWER) return "None";
   if (fallback === null) return "Machine default";
   return "Machine default (" + (typeof fallback[key] === "string" ? fallback[key] : "not set") + ")";
 }
@@ -182,7 +184,7 @@ function ProjectRoleRows({ role, entry, options, choice, editing, disabled, onCh
   const fallback = entry.fallback;
   if (!editing) {
     const own = entry.project;
-    const shown = (key) => (own === null ? machineDefault(fallback, key) : typeof own[key] === "string" ? own[key] : "Not set");
+    const shown = (key) => (own === null ? unchosen(role, fallback, key) : typeof own[key] === "string" ? own[key] : "Not set");
     return SETTING_FIELDS.map(([label, key]) => <SettingsRow key={key} label={label} editing={false} value={<span data-project-role-value={key}>{shown(key)}</span>} />);
   }
   const fallbackOption = fallback === null ? undefined : options.find((option) => option.harness === fallback.harness);
@@ -203,19 +205,19 @@ function ProjectRoleRows({ role, entry, options, choice, editing, disabled, onCh
     <>
       <SettingsRow label="Harness" editing>
         <select data-role-harness={role} value={choice === null ? "" : choice.harness} disabled={disabled} onChange={(event) => pickHarness(event.target.value)}>
-          <option value="">{machineDefault(fallback, "harness")}</option>
+          <option value="">{unchosen(role, fallback, "harness")}</option>
           {entries(choice === null ? harnesses.map((harness) => [harness, harness]) : withCurrent(harnesses, choice.harness))}
         </select>
       </SettingsRow>
       <SettingsRow label="Model" editing>
         <select data-role-model={role} value={choice === null ? "" : choice.model} disabled={disabled} onChange={(event) => onChoose(event.target.value === "" ? null : { ...base, model: event.target.value })}>
-          <option value="">{machineDefault(fallback, "model")}</option>
+          <option value="">{unchosen(role, fallback, "model")}</option>
           {entries(models)}
         </select>
       </SettingsRow>
       <SettingsRow label="Effort" editing>
         <select data-role-effort={role} value={choice === null ? "" : choice.effort === "" ? NO_EFFORT : choice.effort} disabled={disabled} onChange={(event) => onChoose(event.target.value === "" ? null : { ...base, effort: event.target.value === NO_EFFORT ? "" : event.target.value })}>
-          <option value="">{machineDefault(fallback, "effort")}</option>
+          <option value="">{unchosen(role, fallback, "effort")}</option>
           {entries(efforts)}
         </select>
       </SettingsRow>
@@ -223,7 +225,8 @@ function ProjectRoleRows({ role, entry, options, choice, editing, disabled, onCh
   );
 }
 
-const PROJECT_ROLES = [["Implementer", "implementer"], ["Reviewer", "reviewer"]];
+const BACKUP_REVIEWER = "backup_reviewer";
+const PROJECT_ROLES = [["Implementer", "implementer"], ["Reviewer", "reviewer"], ["Backup reviewer", BACKUP_REVIEWER]];
 
 // A project's settings: each role and the delivery, read only until Edit. Edit checks that remote actions
 // are on and reads the machine's options; Save asks, then sends the whole record with the revision Edit
@@ -259,7 +262,7 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
         return;
       }
       setOptions(listed);
-      setDraft({ sessionAllow: hasSessionAllow ? settings.session_allow.join("\n") : "", implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), testTimeLimit: settings.test_time_limit_minutes === null ? null : String(settings.test_time_limit_minutes), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, deliveryReview: settings.delivery_review, resumeStopped: settings.resume_stopped_runs, sendBackFinished: settings.send_back_finished_runs, revision: settings.revision });
+      setDraft({ sessionAllow: hasSessionAllow ? settings.session_allow.join("\n") : "", implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), [BACKUP_REVIEWER]: startingRole(settings.backup_reviewer?.project ?? null), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), testTimeLimit: settings.test_time_limit_minutes === null ? null : String(settings.test_time_limit_minutes), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, deliveryReview: settings.delivery_review, resumeStopped: settings.resume_stopped_runs, sendBackFinished: settings.send_back_finished_runs, revision: settings.revision });
       setPhase("editing");
     } catch (unreachable) {
       setNote("The server could not be reached.");
@@ -276,6 +279,7 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
       // The list goes only when it changed, so an unchanged one asks for no step-up.
       const forms = typedForms(draft.sessionAllow);
       if (hasSessionAllow && forms.join("\n") !== settings.session_allow.join("\n")) optional.session_allow = forms;
+      if (settings.backup_reviewer !== undefined) optional.backup_reviewer = sentRole(draft[BACKUP_REVIEWER]);
       // A server that does not say whether it reviews deliveries, resumes stopped runs or sends finished ones back is not sent it, so it keeps what it has.
       if (typeof draft.deliveryReview === "boolean") optional.delivery_review = draft.deliveryReview;
       if (typeof draft.resumeStopped === "boolean") optional.resume_stopped_runs = draft.resumeStopped;
@@ -306,10 +310,11 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
   return (
     <div className="settings-page project-settings">
       {slot !== null ? createPortal(action, slot) : <div className="page-header-actions">{action}</div>}
-      {PROJECT_ROLES.map(([title, role]) => (
+      {PROJECT_ROLES.filter(([, role]) => settings[role] !== undefined).map(([title, role]) => (
         <section key={role} className="card settings-card" data-project-role={role}>
-          <SettingsHead icon={roleIcon(role)}>{title}</SettingsHead>
-          <ProjectRoleRows role={role} entry={settings[role]} options={optionsFor(options, role)} choice={editing ? draft[role] : null} editing={editing} disabled={phase !== "editing"} onChoose={(choice) => setDraft({ ...draft, [role]: choice })} />
+          <SettingsHead icon={roleIcon(role === BACKUP_REVIEWER ? "reviewer" : role)}>{title}</SettingsHead>
+          {role === BACKUP_REVIEWER ? <p className="muted settings-block">Does the reviews when the reviewer reaches its limit or loses its access. It sends this project's code to the backup's company too, so it is chosen for each project and there is no machine default.</p> : null}
+          <ProjectRoleRows role={role} entry={settings[role]} options={optionsFor(options, role === BACKUP_REVIEWER ? "reviewer" : role)} choice={editing ? draft[role] : null} editing={editing} disabled={phase !== "editing"} onChoose={(choice) => setDraft({ ...draft, [role]: choice })} />
         </section>
       ))}
       <section className="card settings-card" data-delivery-settings>

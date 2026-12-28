@@ -62,6 +62,7 @@ fn a_saved_role_and_delivery_are_given_with_the_revision_and_an_unset_role_says_
         &ProjectSettings {
             implementer: Some(agent("claude", "sonnet", Some("medium"))),
             reviewer: None,
+            backup_reviewer: Some(agent("agy", "gemini", None)),
             delivery: Delivery::MergeLocal,
             resume_stopped_runs: true,
             send_back_finished_runs: true,
@@ -81,6 +82,10 @@ fn a_saved_role_and_delivery_are_given_with_the_revision_and_an_unset_role_says_
             "reviewer": {
                 "project": null,
                 "fallback": {"harness": "pi", "model": "kimi", "effort": null, "source": "tdd_config"}
+            },
+            "backup_reviewer": {
+                "project": {"harness": "agy", "model": "gemini", "effort": null},
+                "fallback": null
             },
             "delivery": "merge_local",
             "max_active_runs": null,

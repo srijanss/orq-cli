@@ -29,14 +29,18 @@ esac; done
 "#;
 
 /// A project, a signed-in home folder and the programs a review by `agy` starts.
-struct World {
-    base: PathBuf,
+pub(crate) struct World {
+    pub(crate) base: PathBuf,
 }
 
 impl World {
     /// Runs the test `name` again in a process of its own, with a home folder and programs of its own;
     /// `None` in the caller, once that passed.
     fn new(name: &str) -> Option<Self> {
+        World::of_test("agy_review", name)
+    }
+
+    pub(crate) fn of_test(module: &str, name: &str) -> Option<Self> {
         let base = scratch("orq-agy-review", name);
         let path = std::env::var("PATH").unwrap();
         let path = format!("{}:{path}", base.join("bin").display());
@@ -51,7 +55,7 @@ impl World {
             ("ORQ_TEST_AGY_RETRY_MS", "10".as_ref()),
             ("ORQ_TEST_AGY_STOP_MS", "300".as_ref()),
         ];
-        if in_own_process_with_env(&format!("agy_review::{name}"), &env) {
+        if in_own_process_with_env(&format!("{module}::{name}"), &env) {
             return None;
         }
         let home = PathBuf::from(std::env::var("HOME").unwrap());
@@ -97,12 +101,12 @@ impl World {
         );
     }
 
-    fn calls(&self) -> String {
+    pub(crate) fn calls(&self) -> String {
         fs::read_to_string(self.base.join("calls")).unwrap_or_default()
     }
 
     /// The reviewer of the commit the project is at.
-    fn reviewer(&self, timeout: Duration) -> AgyDeliveryReviewer {
+    pub(crate) fn reviewer(&self, timeout: Duration) -> AgyDeliveryReviewer {
         let agent = ReviewerAgent {
             program: self.base.join("bin/agy"),
             harness: "agy".to_string(),
@@ -116,7 +120,8 @@ impl World {
     }
 
     fn review_within(&self, timeout: Duration) -> Result<ReviewerAnswer, String> {
-        self.reviewer(timeout).review(PROMPT)
+        let review = self.reviewer(timeout).review(PROMPT);
+        review.map_err(|failure| failure.why)
     }
 
     fn review(&self) -> Result<ReviewerAnswer, String> {

@@ -7,7 +7,10 @@ use orq_core::test_timing::shortened;
 use serde_json::{json, Value};
 
 use crate::agy_lock::{lock_said, AgyLock, NotRun, Ran, PROMPT_PATH};
-use crate::delivery_review::{DeliveryReviewer, ReviewerAgent, ReviewerAnswer, TokenUsage};
+use crate::backup_reviewer::{lost_access, LostAccess, ReviewFailure};
+use crate::delivery_review::{
+    DeliveryReviewer, ReviewerAgent, ReviewerAnswer, TokenUsage, NEEDS_DECISION, SKIP, WORTH_FIXING,
+};
 
 /// `agy` as the delivery reviewer. It sees a copy of the committed files in the place of the checkout.
 pub struct AgyDeliveryReviewer {
@@ -27,7 +30,19 @@ impl DeliveryReviewer for AgyDeliveryReviewer {
         self.lock = None;
     }
 
-    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
+        self.asked(prompt, &answer_schema())
+    }
+
+    fn second_look(&mut self, prompt: &str) -> Result<ReviewerAnswer, ReviewFailure> {
+        // The lock of the review shows only the files that were there then.
+        self.lock = None;
+        self.asked(prompt, &second_look_schema())
+    }
+}
+
+impl AgyDeliveryReviewer {
+    fn asked(&mut self, prompt: &str, schema: &Value) -> Result<ReviewerAnswer, ReviewFailure> {
         let deadline = Instant::now() + self.timeout;
         let commit = self.commit.as_deref();
         let commit = commit.ok_or("the delivery reviewer was not told which commit to review")?;
@@ -35,7 +50,7 @@ impl DeliveryReviewer for AgyDeliveryReviewer {
             Some(lock) => lock,
             None => AgyLock::of_commit(&self.agent.program, &self.cwd, commit, &self.files)?,
         };
-        let argv = self.argv(&lock.agy);
+        let argv = self.argv(&lock.agy, schema);
         let left = || deadline.saturating_duration_since(Instant::now());
         let mut waits = RETRY_WAITS.into_iter();
         loop {
@@ -52,17 +67,20 @@ impl DeliveryReviewer for AgyDeliveryReviewer {
                     }
                     Err(failed) => failed,
                 },
-                Err(NotRun::TimedOut) => Failure::Final(format!(
-                    "the delivery reviewer did not answer within {:?}",
-                    self.timeout
-                )),
+                Err(NotRun::TimedOut) => Failure::Final(
+                    format!(
+                        "the delivery reviewer did not answer within {:?}",
+                        self.timeout
+                    )
+                    .into(),
+                ),
                 Err(NotRun::TooLong) => {
-                    Failure::Final("the delivery reviewer printed too much".to_string())
+                    Failure::Final("the delivery reviewer printed too much".into())
                 }
-                Err(NotRun::Lock(why)) => Failure::Final(why),
+                Err(NotRun::Lock(why)) => Failure::Final(why.into()),
             };
             let why = match failed {
-                Failure::Final(why) => return Err(why),
+                Failure::Final(failure) => return Err(failure),
                 Failure::Passing(why) => why,
             };
             let wait = waits
@@ -70,7 +88,7 @@ impl DeliveryReviewer for AgyDeliveryReviewer {
                 .map(|wait| shortened("ORQ_TEST_AGY_RETRY_MS", wait));
             match wait {
                 Some(wait) if wait < left() => std::thread::sleep(wait),
-                _ => return Err(why),
+                _ => return Err(why.into()),
             }
         }
     }
@@ -83,7 +101,7 @@ const RETRY_WAITS: [Duration; 2] = [Duration::from_secs(30), Duration::from_secs
 enum Failure {
     /// The same review may work when it is tried again.
     Passing(String),
-    Final(String),
+    Final(ReviewFailure),
 }
 
 impl AgyDeliveryReviewer {
@@ -100,12 +118,12 @@ impl AgyDeliveryReviewer {
         }
     }
 
-    fn argv(&self, agy: &str) -> Vec<String> {
+    fn argv(&self, agy: &str, schema: &Value) -> Vec<String> {
         let asked = format!(
             "Read the file {PROMPT_PATH} and do the review it asks for. Only read files; don't change \
              anything or run commands."
         );
-        let schema = answer_schema().to_string();
+        let schema = schema.to_string();
         let mut argv: Vec<String> = [
             agy,
             "-p",
@@ -207,12 +225,30 @@ fn answer_schema() -> Value {
     }))
 }
 
+/// The answer that the prompt of a second look asks for.
+fn second_look_schema() -> Value {
+    let judged = json!({
+        "type": "object",
+        "required": ["finding", "answer", "reason"],
+        "properties": {
+            "finding": {"type": "integer"},
+            "answer": {"type": "string", "enum": [WORTH_FIXING, SKIP, NEEDS_DECISION]},
+            "reason": {"type": "string"},
+            "decision": {"type": "string"},
+        },
+    });
+    json!({
+        "type": "object",
+        "required": ["answers"],
+        "properties": {"answers": {"type": "array", "items": judged}},
+    })
+}
+
 fn answer(ran: &Ran) -> Result<ReviewerAnswer, Failure> {
     if !ran.agy_started() {
         let why = lock_said(ran).unwrap_or_else(|| ran.status.to_string());
-        return Err(Failure::Final(format!(
-            "the lock for the agy reviewer failed: {why}"
-        )));
+        let why = format!("the lock for the agy reviewer failed: {why}");
+        return Err(Failure::Final(why.into()));
     }
     let printed: Option<Value> = serde_json::from_str(&ran.stdout).ok();
     if !ran.status.success() || printed.as_ref().is_some_and(|p| p["status"] == "ERROR") {
@@ -220,7 +256,7 @@ fn answer(ran: &Ran) -> Result<ReviewerAnswer, Failure> {
         return Err(failure(&detail));
     }
     // agy can end well with nothing printed, or with an answer that was cut off.
-    let no_answer = || Failure::Final("the delivery reviewer gave no answer".to_string());
+    let no_answer = || Failure::Final("the delivery reviewer gave no answer".into());
     let printed = printed.ok_or_else(no_answer)?;
     let text = match &printed["structured_output"] {
         answer @ Value::Object(_) => answer.to_string(),
@@ -245,6 +281,11 @@ fn error_detail(printed: &Value) -> String {
 
 /// Why `agy` failed, told from its own words. They are not kept, as they can hold a secret.
 fn failure(detail: &str) -> Failure {
+    let ended = |why: &str, lost_access| {
+        let why = why.to_string();
+        Failure::Final(ReviewFailure { why, lost_access })
+    };
+    let lost = lost_access(detail);
     let detail = detail.to_lowercase();
     // RESOURCE_EXHAUSTED, usage-limit and the like.
     let plain = detail.replace(['_', '-'], " ");
@@ -263,7 +304,7 @@ fn failure(detail: &str) -> Failure {
         "too many requests",
     ];
     if quota || says(&used_up) || status("429") {
-        return Failure::Final("agy reached its usage limit".to_string());
+        return ended("agy reached its usage limit", Some(LostAccess::UsageLimit));
     }
     let not_signed_in = [
         "not signed in",
@@ -274,7 +315,8 @@ fn failure(detail: &str) -> Failure {
         "please log in",
     ];
     if says(&not_signed_in) || status("401") {
-        return Failure::Final("agy is not signed in. Run agy once and sign in".to_string());
+        let why = "agy is not signed in. Run agy once and sign in";
+        return ended(why, Some(LostAccess::NoAccess));
     }
     let unknown_model = [
         "unknown model",
@@ -293,5 +335,5 @@ fn failure(detail: &str) -> Failure {
     if detail.contains("not_found") || status("404") || says(&unknown_model) || model_missing {
         return Failure::Passing("agy failed, and may not know the model".to_string());
     }
-    Failure::Final("agy failed".to_string())
+    ended("agy failed", lost)
 }

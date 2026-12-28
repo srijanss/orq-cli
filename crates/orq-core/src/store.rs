@@ -32,7 +32,7 @@ pub struct ReviewRecord {
 /// Each entry upgrades the schema by one version; entries are never edited
 /// once released, only appended. Version 3's `run_pins` belonged to run pins, which were removed:
 /// version 7 drops it in code (see [`PINS_REMOVED_VERSION`]).
-const MIGRATIONS: [&str; 22] = [
+const MIGRATIONS: [&str; 23] = [
     "
     CREATE TABLE reviews (
         run_id      TEXT    NOT NULL,
@@ -213,6 +213,11 @@ const MIGRATIONS: [&str; 22] = [
     "
     ALTER TABLE project_settings ADD COLUMN send_back_finished_runs INTEGER NOT NULL DEFAULT 0;
 ",
+    "
+    ALTER TABLE project_settings ADD COLUMN backup_reviewer_harness TEXT;
+    ALTER TABLE project_settings ADD COLUMN backup_reviewer_model   TEXT;
+    ALTER TABLE project_settings ADD COLUMN backup_reviewer_effort  TEXT;
+",
 ];
 
 /// Whether each migration, by version, changes or drops something an older Orq reads or writes. A migration that
@@ -220,7 +225,7 @@ const MIGRATIONS: [&str; 22] = [
 /// breaks them raises the database's `compat_from`, so they are refused instead of misreading it.
 const BREAKING: [bool; MIGRATIONS.len()] = [
     true, false, false, false, false, false, true, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false,
 ];
 
 /// Whether migration `version` leaves an older Orq unable to use the database. An unknown version is taken as breaking.
@@ -277,6 +282,9 @@ const RESUME_STOPPED_RUNS_VERSION: u32 = 21;
 
 /// The schema version whose migration added whether orq sends a project's finished runs back by itself.
 const SEND_BACK_FINISHED_RUNS_VERSION: u32 = 22;
+
+/// The schema version whose migration added a project's backup reviewer.
+const BACKUP_REVIEWER_VERSION: u32 = 23;
 
 pub struct Store {
     conn: Connection,
@@ -925,13 +933,19 @@ impl Store {
         } else {
             "0"
         };
+        let backup = if version >= BACKUP_REVIEWER_VERSION {
+            "backup_reviewer_harness, backup_reviewer_model, backup_reviewer_effort"
+        } else {
+            "NULL, NULL, NULL"
+        };
         // The design roles an older orq kept in the table's design_* columns are not read.
         let (mut reviews_delivery, mut resumes_stopped) = (true, false);
         let mut sends_back_finished = false;
+        let mut backup_reviewer = None;
         let row = self
             .conn
             .query_row(
-                &format!("SELECT implementer_harness, implementer_model, implementer_effort, reviewer_harness, reviewer_model, reviewer_effort, delivery, revision, {limits}, {queue}, {wait}, {pull}, {after_merge}, {delivery_review}, {resume_stopped}, {send_back_finished} FROM project_settings WHERE project_root = ?1"),
+                &format!("SELECT implementer_harness, implementer_model, implementer_effort, reviewer_harness, reviewer_model, reviewer_effort, delivery, revision, {limits}, {queue}, {wait}, {pull}, {after_merge}, {delivery_review}, {resume_stopped}, {send_back_finished}, {backup} FROM project_settings WHERE project_root = ?1"),
                 params![key],
                 |row| {
                     let agent = |at: usize| -> rusqlite::Result<Option<ProjectAgent>> {
@@ -943,6 +957,7 @@ impl Store {
                     reviews_delivery = row.get::<_, bool>(15)?;
                     resumes_stopped = row.get::<_, bool>(16)?;
                     sends_back_finished = row.get::<_, bool>(17)?;
+                    backup_reviewer = agent(18)?;
                     Ok((agent(0)?, agent(3)?, row.get::<_, String>(6)?, row.get::<_, i64>(7)?, row.get::<_, Option<i64>>(8)?, row.get::<_, Option<i64>>(9)?, row.get::<_, Option<String>>(10)?, row.get::<_, bool>(11)?, row.get::<_, bool>(12)?, row.get::<_, bool>(13)?, row.get::<_, String>(14)?))
                 },
             )
@@ -994,6 +1009,7 @@ impl Store {
         let settings = ProjectSettings {
             implementer,
             reviewer,
+            backup_reviewer,
             delivery,
             max_active_runs,
             min_free_disk_gb,
@@ -1047,9 +1063,10 @@ impl Store {
             agent.as_ref().and_then(pick).map(str::to_string)
         };
         let (implementer, reviewer) = (&settings.implementer, &settings.reviewer);
+        let backup = &settings.backup_reviewer;
         tx.execute(
-            "INSERT INTO project_settings (project_root, implementer_harness, implementer_model, implementer_effort, reviewer_harness, reviewer_model, reviewer_effort, delivery, revision, updated_at, max_active_runs, min_free_disk_gb, queue_hours, queue_stop_on_failure, queue_wait_for_review, pull_target_before_runs, after_merge, delivery_review, resume_stopped_runs, send_back_finished_runs)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+            "INSERT INTO project_settings (project_root, implementer_harness, implementer_model, implementer_effort, reviewer_harness, reviewer_model, reviewer_effort, delivery, revision, updated_at, max_active_runs, min_free_disk_gb, queue_hours, queue_stop_on_failure, queue_wait_for_review, pull_target_before_runs, after_merge, delivery_review, resume_stopped_runs, send_back_finished_runs, backup_reviewer_harness, backup_reviewer_model, backup_reviewer_effort)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
              ON CONFLICT (project_root) DO UPDATE SET
                  implementer_harness = excluded.implementer_harness, implementer_model = excluded.implementer_model, implementer_effort = excluded.implementer_effort,
                  reviewer_harness = excluded.reviewer_harness, reviewer_model = excluded.reviewer_model, reviewer_effort = excluded.reviewer_effort,
@@ -1060,7 +1077,8 @@ impl Store {
                  after_merge = excluded.after_merge,
                  delivery_review = excluded.delivery_review,
                  resume_stopped_runs = excluded.resume_stopped_runs,
-                 send_back_finished_runs = excluded.send_back_finished_runs",
+                 send_back_finished_runs = excluded.send_back_finished_runs,
+                 backup_reviewer_harness = excluded.backup_reviewer_harness, backup_reviewer_model = excluded.backup_reviewer_model, backup_reviewer_effort = excluded.backup_reviewer_effort",
             params![
                 key,
                 field(implementer, |a| Some(&a.harness)),
@@ -1081,7 +1099,10 @@ impl Store {
                 settings.after_merge.as_str(),
                 settings.delivery_review,
                 settings.resume_stopped_runs,
-                settings.send_back_finished_runs
+                settings.send_back_finished_runs,
+                field(backup, |a| Some(&a.harness)),
+                field(backup, |a| Some(&a.model)),
+                field(backup, |a| a.effort.as_deref())
             ],
         )
         .map_err(db)?;
