@@ -113,9 +113,11 @@ fn capped_text(out: ChildStdout) -> Option<String> {
     (bytes.len() as u64 <= MAX_ANSWER).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The answer an agent asked for plain text printed: all of it, whatever it looks like.
+/// The answer an agent asked for plain text printed: all of it, whatever it looks like. When it printed
+/// nothing, its model may still have worked, as plain text has no events that say so.
 fn text_output(out: ChildStdout) -> Printed {
     match capped_text(out) {
+        Some(text) if text.trim().is_empty() => Printed::NoAnswer { worked: true },
         Some(text) => Printed::Answer(ReviewerAnswer { text, usage: None }),
         None => Printed::TooLong,
     }

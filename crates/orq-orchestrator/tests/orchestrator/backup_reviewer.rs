@@ -219,6 +219,16 @@ fn what_a_tool_prints_as_an_error_is_no_reason_to_use_the_backup() {
         agent.agent.harness = harness.to_string();
         assert_eq!(lost_of(&mut agent), lost, "{tag}");
     }
+    // Asked again for plain text, it prints no events that say whether the model worked.
+    for (harness, events) in [("pi", &worked.to_string()), ("claude", &answering)] {
+        let script = format!(
+            "case \"$*\" in *json*) echo '{events}'; exit;; esac\necho '{limit}' >&2\nexit 1\n"
+        );
+        let tag = format!("tool-retry-{harness}");
+        let (mut agent, _) = pi_reviewer(&tag, &script, Duration::from_secs(30));
+        agent.agent.harness = harness.to_string();
+        assert_eq!(lost_of(&mut agent), None, "{tag}");
+    }
 
     let said = |error: &str| {
         let response = "The code handles a 429 rate limit.";
