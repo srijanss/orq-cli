@@ -2888,16 +2888,18 @@ fn plan_from_draft(
         );
         return error(404, "not found");
     }
-    let fields = match body_object(body, max) {
-        Ok(sent)
-            if sent
-                .keys()
-                .all(|key| ["notes", "harness", "model"].contains(&key.as_str())) =>
-        {
-            plan_notes(&sent).zip(plan_agent(&sent))
+    let sent = match body_object(body, max) {
+        Ok(sent) => sent,
+        Err(refusal) => {
+            audit(Outcome::Refused, &format!("{feature}: bad request body"));
+            return refusal;
         }
-        _ => None,
     };
+    let fields = sent
+        .keys()
+        .all(|key| ["notes", "harness", "model"].contains(&key.as_str()))
+        .then(|| plan_notes(&sent).zip(plan_agent(&sent)))
+        .flatten();
     let Some((notes, (harness, model))) = fields else {
         audit(Outcome::Refused, &format!("{feature}: bad request body"));
         return error(400, "the request body is not one this action takes");

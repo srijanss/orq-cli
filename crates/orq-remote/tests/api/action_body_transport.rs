@@ -197,6 +197,18 @@ fn a_resume_is_read_up_to_its_own_cap_and_refused_over_it() {
 }
 
 #[test]
+fn test_acceptance_improve_draft_over_its_cap_is_refused_as_too_large() {
+    let (server, asked) = start();
+    let improve = "/api/projects/p-1/features/f/draft-with-claude";
+
+    let over = vec![b' '; action_body_cap(improve) + 1];
+    let (status, body) = post(server.addr(), improve, &over);
+    assert!(status.contains(" 413 "), "{status} {body}");
+    assert!(body.contains("the request body is too large"), "{body}");
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+#[test]
 fn an_action_body_reaches_the_handler_and_a_large_one_is_refused() {
     let (server, asked) = start();
     let stop = "/api/projects/p-1/runs/r-1/stop";
