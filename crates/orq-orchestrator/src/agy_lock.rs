@@ -42,8 +42,8 @@ pub const AGY_LOCK_PROBE: [&str; 2] = ["hook", "agy-lock-probe"];
 /// because the review was stopped or orq is gone, the script ends, and systemd then ends everything
 /// else in the lock.
 const GUARD: &str = r#"
-home=$1 project=$2 size=$3
-shift 3
+home=$1 project=$2 root=$3 size=$4
+shift 4
 if [ -w "$project" ] || [ "$(stat -f -c %T "$home")" != tmpfs ]; then
     echo "the lock is not in place" >&2
     exit 97
@@ -57,6 +57,8 @@ if [ "$filter" != 2 ]; then
     echo "the lock can't limit system calls here, so agy could reach other programs" >&2
     exit 97
 fi
+# Not as the unit's working directory: systemd refuses one in /dev, and a project can be in /dev/shm.
+cd "$root" || exit 97
 head -c "$size" >/tmp/review-prompt.md || exit 97
 exec 3<&0
 echo "agy-lock: starting agy" >&2
@@ -112,6 +114,8 @@ pub(crate) struct AgyLock {
     /// The options of systemd-run, but not yet what to hide above the project.
     options: Vec<String>,
     home: PathBuf,
+    /// The folder `agy` starts in: the project, or one in it.
+    root: PathBuf,
     /// What `agy` sees in the place of the project.
     copy: ProjectCopy,
     /// The real path of the `agy` program.
@@ -158,10 +162,11 @@ impl AgyLock {
         root: &Path,
         files: &[PathBuf],
     ) -> Result<Self, String> {
-        let options = lock_options(&place, &copy, root, files)?;
+        let options = lock_options(&place, &copy, files)?;
         let lock = AgyLock {
             options,
             home: place.home,
+            root: root.to_path_buf(),
             copy,
             agy: place.agy,
         };
@@ -179,11 +184,11 @@ impl AgyLock {
     fn wrap_with(&self, more: &[String], argv: &[String], prompt: &str) -> Result<Locked, String> {
         let hidden = hide(&instructions_above(&self.copy.project, &self.home))?;
         let (home, project) = (utf8(&self.home)?, utf8(&self.copy.project)?);
-        let size = prompt.len().to_string();
-        let guard = ["/bin/sh", "-c", GUARD, "agy-lock", home, project, &size];
+        let (root, size) = (utf8(&self.root)?, prompt.len().to_string());
+        let shell = ["/bin/sh", "-c", GUARD, "agy-lock"];
+        let guard = shell.into_iter().chain([home, project, root, &size]);
         // systemd fills in variables in a command; $$ is a plain $.
         let inner = guard
-            .into_iter()
             .chain(argv.iter().map(String::as_str))
             .map(|word| word.replace('$', "$$"));
         let mut words = [&self.options, more, &hidden].concat();
@@ -474,7 +479,6 @@ fn real_path(path: &Path) -> PathBuf {
 fn lock_options(
     place: &Place,
     copy: &ProjectCopy,
-    root: &Path,
     files: &[PathBuf],
 ) -> Result<Vec<String>, String> {
     let path = |path: &Path| quoted(utf8(path)?);
@@ -538,7 +542,8 @@ fn lock_options(
     ]
     .map(str::to_string)
     .to_vec();
-    options.push(format!("--working-directory={}", utf8(root)?));
+    // The guard goes to the project's folder.
+    options.push("--working-directory=/".to_string());
     options.push(format!("--setenv=HOME={home}"));
     // agy finds its sign-in without a keyring only in an SSH session.
     options.push("--setenv=SSH_CONNECTION=127.0.0.1 1 127.0.0.1 22".to_string());

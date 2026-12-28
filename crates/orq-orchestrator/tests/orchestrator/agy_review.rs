@@ -334,14 +334,13 @@ fn a_review_is_refused_when_an_orq_folder_is_in_agys_own_folder() {
     };
     let link = world.base.join("link");
     symlink(&own, &link).unwrap();
-    for inside in [
-        own.clone(),
-        link,
-        own.join("not/made/yet"),
-        world.base.join("missing/../home/.gemini"),
-    ] {
+    for inside in [own.clone(), link, own.join("not/made/yet")] {
         refused(&inside);
     }
+    // The gate's sandbox refuses every path with .. in it, before the lock is asked. This process is the
+    // test's own, and all its folders are in the temporary directory.
+    std::env::remove_var("ORQ_TEST_SANDBOX");
+    refused(&world.base.join("missing/../home/.gemini"));
     // agy's own folder can be a link too.
     let moved = world.base.join("moved");
     fs::rename(&own, &moved).unwrap();
