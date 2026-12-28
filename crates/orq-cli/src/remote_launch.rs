@@ -273,20 +273,35 @@ impl RunLauncher for CliLauncher {
     }
 
     fn review_state(&self, run: &str) -> Result<ProviderState, String> {
-        let root = crate::pipeline::state_root().ok_or("no state location")?;
+        let unknown = |why: String| format!("its merge request could not be looked up: {why}");
+        let failed = |error: orq_orchestrator::StoreError| unknown(error.to_string());
+        let root = crate::pipeline::state_root()
+            .ok_or_else(|| unknown("no state location".to_string()))?;
         let store = orq_orchestrator::RunStore::new(&root);
-        let record = store.load(run).map_err(|err| err.to_string())?;
+        let record = store.load(run).map_err(failed)?;
         let cli = match record.provider.as_str() {
             "gitlab" => "glab",
             _ => "gh",
         };
         let program = crate::pipeline::find_program(cli)
-            .ok_or_else(|| format!("{cli} is not on the server's PATH"))?;
-        match orq_orchestrator::observe_review(&store, run, &program, DEADLINE) {
-            Ok(Ok(seen)) => Ok(seen.observation.state),
-            Ok(Err(error)) => Err(error.describe()),
-            Err(error) => Err(error.to_string()),
+            .ok_or_else(|| unknown(format!("{cli} is not on the server's PATH")))?;
+        let seen = orq_orchestrator::observe_review(&store, run, &program, DEADLINE)
+            .map_err(failed)?
+            .map_err(|error| unknown(error.describe()))?;
+        // The forge is asked for the branch's merge requests, so what it shows may be another one.
+        let recorded = orq_orchestrator::recorded_review(&store, run).map_err(failed)?;
+        if recorded.is_none_or(|recorded| recorded.id != seen.review.review_id) {
+            return Err(
+                "its branch now has another merge request than the one recorded".to_string(),
+            );
         }
+        let seen = seen.observation;
+        let reviewed = orq_orchestrator::stored_delivery_review(&store, run).map_err(failed)?;
+        let same_head = reviewed.is_some_and(|it| it["head_sha"] == seen.head_sha.as_str());
+        if seen.state == ProviderState::Open && !same_head {
+            return Err("its merge request changed since it was reviewed".to_string());
+        }
+        Ok(seen.state)
     }
 
     fn tell_owner(&self, repo: &Path, run: &str, why: &str) {

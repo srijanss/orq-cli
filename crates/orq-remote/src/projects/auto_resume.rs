@@ -149,7 +149,9 @@ impl StoreProjects {
                 };
                 let ending = ending.clone();
                 let stored = forge_review(&self.roots, run);
-                let stored = stored.map(|review| review.map_or(ProviderState::Open, |it| it.state));
+                let stored = stored
+                    .map(|review| review.map_or(ProviderState::Open, |it| it.state))
+                    .map_err(|why| format!("its merge request could not be looked up: {why}"));
                 Ok(not_open(stored).map_or(step, |why| StopStep::Stay { ending, why }))
             };
         let mut next = step(stop, before)?;
@@ -424,12 +426,13 @@ fn is_left(event: &Event) -> bool {
     event.kind == LEFT_STOPPED || event.kind == LEFT_FOR_REVIEW
 }
 
-/// Why a run whose merge request is in `state` is not sent back; `None` when it is open.
+/// Why a run whose merge request is in `state` is not sent back; `None` when it is open. An error is a reason
+/// as it stands.
 fn not_open(state: Result<ProviderState, String>) -> Option<String> {
     match state {
         Ok(ProviderState::Open) => None,
         Ok(state) => Some(format!("its merge request was {}", state.as_str())),
-        Err(why) => Some(format!("its merge request could not be looked up: {why}")),
+        Err(why) => Some(why),
     }
 }
 

@@ -2576,8 +2576,8 @@ pub trait RunLauncher {
         ))
     }
 
-    /// Asks the forge how the merge request of run `run` is now, or says why that is not known. It may take a
-    /// minute.
+    /// Asks the forge how the merge request of run `run` is now. The error tells its owner why that is not
+    /// known, or that what is open is not what the run's delivery review looked at. It may take a minute.
     fn review_state(&self, _run: &str) -> Result<ProviderState, String> {
         Err("this server cannot ask the forge".to_string())
     }

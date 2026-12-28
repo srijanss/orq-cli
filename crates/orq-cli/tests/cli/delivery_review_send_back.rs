@@ -24,6 +24,21 @@ fn quote(path: &Path) -> String {
 /// the first session as a fake agent that adds feature.txt; a session sent back from the delivery
 /// review keeps its arguments as `seen/fix-<n>` and commits fix-<n>.txt.
 fn world(tag: &str) -> (ProviderWorld, FakeAgent) {
+    // The pull request the first run creates is open from then on.
+    world_showing(tag, &[pull(7, "OPEN", PUSHED)])
+}
+
+/// The head of a pull request that the forge shows as the commit pushed to the run's branch.
+const PUSHED: &str = "PUSHED";
+
+/// Pull request `number` as the forge lists it.
+fn pull(number: u32, state: &str, head: &str) -> Value {
+    json!({"number": number, "url": PR_URL.replace('7', &number.to_string()), "state": state,
+        "isCrossRepository": false, "headRefOid": head})
+}
+
+/// [`world`], whose forge lists the pull requests `shown` once the first run asked to create its own.
+fn world_showing(tag: &str, shown: &[Value]) -> (ProviderWorld, FakeAgent) {
     let agent = committing_agent();
     let w = World::new("orq-delivery-send-back", tag);
     write_ledger(w.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
@@ -49,15 +64,26 @@ fn world(tag: &str) -> (ProviderWorld, FakeAgent) {
         ),
     );
     let green = "{\"state\":\"success\",\"statuses\":[],\"total_count\":1,\"check_runs\":[{\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"success\"}]}\n";
-    // The pull request the first run creates is open from then on.
-    let open = json!([{"number": 7, "url": PR_URL, "state": "OPEN", "isCrossRepository": false,
-        "headRefOid": "a".repeat(40)}]);
     let listed = ["pr", "list", "--repo"];
     let forge = github()
         .reply(&["api"], green)
         .reply_once(&listed, "[]\n")
-        .reply(&listed, &format!("{open}\n"));
-    (w.with_provider(forge.build()), agent)
+        .reply(&listed, &format!("{}\n", json!(shown)))
+        .build();
+    write_executable(
+        &w.base.join("bin/gh"),
+        &format!(
+            "#!/bin/sh\n\
+             said=$('{gh}' \"$@\")\n\
+             code=$?\n\
+             head=$(git -C '{remote}' for-each-ref --format='%(refname) %(objectname)' refs/heads | sed -n '/heads.main /!s/.* //p')\n\
+             printf '%s\\n' \"$said\" | sed \"s/{PUSHED}/$head/g\"\n\
+             exit $code\n",
+            gh = quote(&forge.gh()),
+            remote = quote(&w.remote),
+        ),
+    );
+    (w.with_provider(forge), agent)
 }
 
 /// The project has its finished runs sent back by themselves, and its implementer's second look answers
@@ -225,6 +251,29 @@ fn orq_serve_sends_a_finished_run_back_once_and_its_owner_hears_only_of_the_run_
         PR_URL,
     ] {
         assert!(heard.contains(said), "{said}: {heard}");
+    }
+}
+
+#[test]
+fn a_finished_run_whose_merge_request_is_not_as_it_was_reviewed_is_left_to_its_owner() {
+    let changed = [pull(7, "OPEN", &"a".repeat(40))];
+    let another = [pull(7, "CLOSED", PUSHED), pull(8, "OPEN", PUSHED)];
+    for (tag, shown, why) in [
+        ("changed", &changed[..], "changed since it was reviewed"),
+        ("another-open", &another[..], "another merge request"),
+    ] {
+        let (w, _agent) = world_showing(tag, shown);
+        let heard = goes_back_by_itself(&w, "worth fixing");
+        let root = std::fs::canonicalize(w.repo.root()).unwrap();
+        let _server = serving(&w, root.parent().unwrap());
+
+        let ready = run(&w, "review");
+        assert_eq!(ready.status.code(), Some(0), "{}", printed(&ready));
+        wait_until("the owner is told", || heard.exists());
+
+        assert_eq!(w.store().run_ids().unwrap().len(), 1, "{tag}: sent back");
+        let heard = std::fs::read_to_string(&heard).unwrap();
+        assert!(heard.contains(why), "{tag}: {heard}");
     }
 }
 
