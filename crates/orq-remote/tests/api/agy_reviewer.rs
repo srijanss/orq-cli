@@ -1,0 +1,196 @@
+//! `agy` (Google Antigravity) is offered by the web as a reviewer only: the settings, a start, the queue
+//! and a switch take it for the reviewer and refuse it for the implementer, and Draft with orq refuses it.
+
+use crate::support::{
+    add_run_of_kinds, git_repo_on_main, plain_provider, project_id, setup_with_config,
+    write_pending, NotingLauncher, Setup,
+};
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+const CONFIG: &str = "remote_actions = true\n\n[models.opus]\nharness = \"claude\"\nmodel = \"opus\"\n\n[models.gemini]\nharness = \"agy\"\nmodel = \"Gemini Neon\"\nthinking = \"high\"\n";
+
+fn setup(label: &str) -> (Setup, PathBuf) {
+    let s = setup_with_config(label, CONFIG);
+    let alpha = git_repo_on_main(&s.scan, "alpha");
+    (s, alpha)
+}
+
+/// The answer of a machine that offers `claude`, and `agy` too when `agy` is true.
+fn ask(s: &Setup, agy: bool, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let provider = plain_provider(s)
+        .with_launcher(Arc::new(NotingLauncher::default()))
+        .with_agent_options(Arc::new(move || {
+            let mut options = vec![("claude".to_string(), vec!["opus".to_string()])];
+            if agy {
+                options.push(("agy".to_string(), vec!["Gemini Neon".to_string()]));
+            }
+            options
+        }));
+    let body = match method {
+        "GET" => String::new(),
+        _ => body.to_string(),
+    };
+    crate::support::send(&s.roots, &provider, method, path, body.as_bytes())
+}
+
+fn get(s: &Setup, agy: bool, path: &str) -> Value {
+    let (status, body) = ask(s, agy, "GET", path, Value::Null);
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+#[test]
+fn the_settings_take_agy_as_the_reviewer_and_not_as_the_implementer_or_for_a_draft() {
+    let (s, alpha) = setup("agy-settings");
+    let post = |path: &str, body: Value| ask(&s, true, "POST", path, body);
+    let agy = json!({"harness": "agy", "model": "Gemini Neon", "effort": "high"});
+    let options = get(&s, true, "/api/settings/options");
+    assert_eq!(
+        options["options"][1],
+        json!({
+            "harness": "agy",
+            "models": ["Gemini Neon"],
+            "efforts": ["low", "medium", "high"],
+            "roles": ["reviewer"]
+        }),
+        "{options}"
+    );
+    assert!(options["options"][0].get("roles").is_none(), "{options}");
+
+    let machine = |role: &str| {
+        let version = get(&s, true, "/api/settings")["settings"]["version"].clone();
+        post(
+            "/api/settings/agents",
+            json!({role: agy, "version": version}),
+        )
+    };
+    let project = |implementer: &Value, reviewer: &Value| {
+        let body = json!({
+            "implementer": implementer, "reviewer": reviewer, "delivery": "merge_local",
+            "revision": 0, "max_active_runs": null, "min_free_disk_gb": null
+        });
+        post("/api/projects/alpha/settings", body)
+    };
+    write_pending(&alpha, &["ready"]);
+    let ledger = std::fs::read_to_string(alpha.join(".tdd-features.json")).unwrap();
+    std::fs::write(
+        alpha.join(".tdd-features.json"),
+        ledger.replace("pending", "draft"),
+    )
+    .unwrap();
+    let draft = json!({"harness": "agy", "model": "Gemini Neon"});
+    for (what, (status, body)) in [
+        ("the machine's implementer", machine("implementer")),
+        ("the project's implementer", project(&agy, &Value::Null)),
+        (
+            "a draft",
+            post(
+                "/api/projects/alpha/features/ready/draft-with-claude",
+                draft,
+            ),
+        ),
+    ] {
+        assert_eq!(status, 422, "{what}: {body}");
+        assert_eq!(
+            body["error"], "That harness or model is not one this machine offers",
+            "{what}"
+        );
+    }
+
+    let (status, body) = machine("reviewer");
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = project(&Value::Null, &agy);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["settings"]["reviewer"]["project"], agy);
+}
+
+#[test]
+fn a_run_is_started_queued_and_switched_with_agy_as_its_reviewer_only() {
+    let (s, alpha) = setup("agy-runs");
+    write_pending(&alpha, &["ready"]);
+    add_run_of_kinds(
+        &s,
+        "r-paused",
+        &project_id(&alpha),
+        &["run.started", "run.pause_requested", "run.paused"],
+    );
+    let path = "/api/projects/alpha/launch-profiles";
+    let offered = get(&s, true, path);
+    assert_eq!(offered["profiles"], json!(["opus"]), "{offered}");
+    assert_eq!(
+        offered["reviewer_profiles"],
+        json!([
+            "gemini",
+            "agy/Gemini Neon/low",
+            "agy/Gemini Neon/medium",
+            "agy/Gemini Neon/high"
+        ]),
+        "{offered}"
+    );
+    let without = get(&s, false, path);
+    assert_eq!(without["profiles"], json!(["opus"]), "{without}");
+    assert!(without.get("reviewer_profiles").is_none(), "{without}");
+
+    let start = "/api/projects/alpha/features/ready/runs";
+    let queue = "/api/projects/alpha/queue";
+    let switch = "/api/projects/alpha/runs/r-paused/model";
+    let post = |path: &str, body: Value| ask(&s, true, "POST", path, body);
+    for name in ["gemini", "agy/Gemini Neon/high"] {
+        let chosen = json!({"implementer": name, "reviewer": "opus"});
+        let queued = json!({"features": ["ready"], "implementer": name, "reviewer": "opus"});
+        let switched = json!({"role": "implementer", "profile": name});
+        for (path, body) in [(start, chosen), (queue, queued), (switch, switched)] {
+            let (status, reply) = post(path, body);
+            assert_eq!(status, 409, "{path} {name}: {reply}");
+            let why = reply["error"].as_str().unwrap();
+            assert!(why.contains(name) && why.contains("only reviews"), "{why}");
+        }
+    }
+
+    let name = "agy/Gemini Neon/high";
+    let switched = json!({"role": "reviewer", "profile": name});
+    assert_eq!(post(switch, switched).0, 202);
+    let queued = json!({"features": ["ready"], "implementer": "opus", "reviewer": name});
+    let (status, reply) = post(queue, queued);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["queue"]["entries"][0]["reviewer"], name, "{reply}");
+}
+
+/// `agy` set as the reviewer of the project or of the machine is what a start is offered first, by its own
+/// profile, or by Project default when it has no level, so no start reviews with another by surprise.
+#[test]
+fn a_reviewer_on_agy_is_what_a_start_is_offered_first() {
+    let set = |label: &str, by_project: bool, effort: Option<&str>| {
+        let (s, alpha) = setup(label);
+        if by_project {
+            let settings = orq_core::project_settings::ProjectSettings {
+                reviewer: Some(orq_core::project_settings::ProjectAgent {
+                    harness: "agy".into(),
+                    model: "Gemini Neon".into(),
+                    effort: effort.map(Into::into),
+                }),
+                ..Default::default()
+            };
+            crate::support::save_settings(&s.roots, &alpha, &settings);
+        } else {
+            let agent = json!({"harness": "agy", "model": "Gemini Neon", "effort": effort});
+            let version = get(&s, true, "/api/settings")["settings"]["version"].clone();
+            let body = json!({"reviewer": agent, "version": version});
+            assert_eq!(ask(&s, true, "POST", "/api/settings/agents", body).0, 200);
+        }
+        let offered = get(&s, true, "/api/projects/alpha/launch-profiles");
+        (
+            offered["reviewer"].clone(),
+            offered["project_default"].clone(),
+        )
+    };
+    let low = (json!("agy/Gemini Neon/low"), json!(false));
+    assert_eq!(set("agy-first-project", true, Some("low")), low);
+    assert_eq!(set("agy-first-machine", false, Some("low")), low);
+    let default = (Value::Null, json!(true));
+    assert_eq!(set("agy-first-no-level", false, None), default);
+}

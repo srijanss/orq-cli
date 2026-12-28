@@ -2,6 +2,9 @@
 //! apart from the CLI and the popup that drive it.
 
 mod accept;
+mod agy_lock;
+mod agy_project;
+mod agy_review;
 mod checkpoint;
 mod child_groups;
 mod ci_fix;
@@ -66,6 +69,8 @@ pub use accept::{
     merge_accepted_check, merge_accepted_run, merge_after_accept_pending, review_url, run_steps,
     run_steps_with_env, run_worktree_tests, CompleteFeatures, ACCEPT_INTERRUPTED,
 };
+pub use agy_lock::{probe_agy_lock, AGY_LOCK_PROBE};
+pub use agy_review::{agy_models, check_agy, AgyDeliveryReviewer};
 pub use checkpoint::{
     carry_conflict, latest_checkpoint, pause_at_boundary, record_checkpoint,
     record_rebase_finished_by_hand, validate_checkpoint, Checkpoint,
@@ -78,9 +83,9 @@ pub use ci_wait::{retry_ci, wait_for_ci, wait_for_ci_logged, CiOutcome, CiWaitCo
 pub use cleanup::{cleanup_worktree, CleanupOutcome};
 pub use conflict_fix::{conflict_fix_task, fix_rebase_conflicts, ConflictFixOutcome};
 pub use delivery_review::{
-    fix_now_findings, run_delivery_review, stored_delivery_review, AgentDeliveryReviewer,
-    DeliveryReview, DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, ReviewerAgent,
-    ReviewerAnswer, DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
+    delivery_review_files, fix_now_findings, run_delivery_review, stored_delivery_review,
+    AgentDeliveryReviewer, DeliveryReview, DeliveryReviewOutcome, DeliveryReviewRequest,
+    DeliveryReviewer, ReviewerAgent, ReviewerAnswer, DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
 };
 pub use delivery_review_post::post_delivery_review;
 pub use delivery_send_back::{

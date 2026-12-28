@@ -19,6 +19,7 @@ mod after_merge_cleanup;
 mod after_merge_commands;
 mod after_merge_commands_safety;
 mod after_merge_release;
+mod agy_reviewer;
 mod api_responses_redacted;
 mod authorization;
 mod delivery_review_send_back;

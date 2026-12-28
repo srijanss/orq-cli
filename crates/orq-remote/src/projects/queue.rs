@@ -1527,17 +1527,8 @@ impl StoreProjects {
             ..
         } = change
         {
-            let listed = self.model_profiles(&git.root)?;
-            for name in [&chosen.implementer, &chosen.reviewer] {
-                if !listed
-                    .profiles()
-                    .iter()
-                    .any(|profile| &profile.name == name)
-                {
-                    return Ok(RunControlOutcome::Refused(orq_core::redact::redact(
-                        &format!("the profile {name} is not defined in the model profiles"),
-                    )));
-                }
+            if let Some(why) = self.profiles_refusal(&git.root, chosen)? {
+                return Ok(RunControlOutcome::Refused(why));
             }
         }
         let store = Store::open(&self.roots.database()).map_err(|error| error.to_string())?;

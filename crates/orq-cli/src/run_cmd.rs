@@ -1226,21 +1226,22 @@ pub(crate) fn run_switch(args: &[OsString]) -> ExitCode {
     let (Some(run_id), Some(role), Some(profile)) = (run_id, role, profile) else {
         return usage_error();
     };
-    if !matches!(role, "implementer" | "reviewer") {
-        return fail(format!(
-            "unknown role {}: use implementer or reviewer",
-            printable(role)
-        ));
-    }
+    let agent_role = match role {
+        "implementer" => orq_features::AgentRole::Implementer,
+        "reviewer" => orq_features::AgentRole::Reviewer,
+        _ => {
+            return fail(format!(
+                "unknown role {}: use implementer or reviewer",
+                printable(role)
+            ))
+        }
+    };
     let (profiles, _) = match load_model_config(&repo) {
         Ok(config) => config,
         Err(message) => return fail(message),
     };
-    if profiles.get(profile).is_none() {
-        return fail(format!(
-            "the profile {} is not defined in the model profiles",
-            printable(profile)
-        ));
+    if let Some(reason) = profiles.role_refusal(agent_role, profile) {
+        return fail(printable(&reason).to_string());
     }
     let Some(root) = pipeline::state_root() else {
         return fail(
@@ -1551,7 +1552,7 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
             .find(|e| e.kind == "run.model_switch_requested" && e.payload["role"] == role)
             .and_then(|e| e.payload["profile"].as_str().map(str::to_string));
         if let Some(name) = requested {
-            if known.get(&name).is_none() {
+            if known.find(&name).is_none() {
                 return fail(format!(
                     "cannot resume {}: the requested profile {} is no longer configured",
                     printable(&run_id),

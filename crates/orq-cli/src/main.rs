@@ -81,6 +81,19 @@ fn main() -> ExitCode {
         (Some("run"), _) => run(&args[1..]),
         // Hidden: the hook orq gives an implement session, never typed by a person.
         (Some("hook"), Some("tdd-edit-guard")) => hook_tdd_edit_guard(&args[2..]),
+        // Hidden: orq runs it in the lock of the agy reviewer, to try the lock out.
+        (Some(group), Some(name)) if [group, name] == orq_orchestrator::AGY_LOCK_PROBE => {
+            match orq_orchestrator::probe_agy_lock() {
+                Ok(()) => {
+                    println!("ok");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("{why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         _ => usage_error(),
     }
 }
@@ -261,8 +274,8 @@ fn pi_model_listing(program: &Path, timeout: std::time::Duration) -> Option<Stri
 
 /// The executable for `harness`: a bare name found on PATH, never a path.
 /// The harnesses `find` locates and the models each offers: claude lists no models, so its
-/// aliases are offered (haiku for Draft with orq's default); pi is asked for its list. The popup
-/// and the web choose from this.
+/// aliases are offered (haiku for Draft with orq's default); pi and agy are asked for their lists, and
+/// agy only where its lock works. The web chooses from this.
 fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<String>)> {
     let mut options = Vec::new();
     if find("claude").is_some() {
@@ -277,6 +290,16 @@ fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<Str
     }
     if let Some(program) = find("pi") {
         options.push(("pi".to_string(), list_pi_models(&program, PI_LISTING_WAIT)));
+    }
+    if let Some(program) = find("agy") {
+        let models = match pipeline::sandbox_refuses("reviewer", &program) {
+            Some(refused) => Err(refused),
+            None => orq_orchestrator::agy_models(&program),
+        };
+        match models {
+            Ok(models) => options.push(("agy".to_string(), models)),
+            Err(why) => eprintln!("orq: agy is not offered as a reviewer: {}", printable(&why)),
+        }
     }
     options
 }
@@ -473,6 +496,52 @@ mod launch_tests {
             ]
         );
         assert!(super::agent_options(&|_: &str| None).is_empty());
+    }
+
+    #[test]
+    fn agent_options_offer_agy_with_its_models_only_where_its_lock_works() {
+        let name = "agent_options_offer_agy_with_its_models_only_where_its_lock_works";
+        let base = orq_test_support::process_temp_dir().join("offered-agy");
+        let (bin, home) = (base.join("bin"), base.join("home"));
+        let path = std::env::var("PATH").unwrap();
+        let path = format!("{}:{path}", bin.display());
+        let env: [(&str, &std::ffi::OsStr); 7] = [
+            ("ORQ_TEST_SANDBOX", "1".as_ref()),
+            ("HOME", home.as_ref()),
+            ("PATH", path.as_ref()),
+            ("XDG_CACHE_HOME", "".as_ref()),
+            ("XDG_CONFIG_HOME", "".as_ref()),
+            ("XDG_DATA_HOME", "".as_ref()),
+            ("XDG_STATE_HOME", "".as_ref()),
+        ];
+        if orq_test_support::in_own_process_with_env(&format!("launch_tests::{name}"), &env) {
+            return;
+        }
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let bin = home.with_file_name("bin");
+        std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = |name: &str, script: &str| {
+            let text = format!("#!/bin/sh\n{script}\n");
+            orq_test_support::write_executable(&bin.join(name), &text);
+        };
+        program("agy", "exit 1");
+        program("systemctl", "echo ActiveState=inactive");
+        let find = |name: &str| (name == "agy").then(|| bin.join("agy"));
+
+        program(
+            "systemd-run",
+            "case \"$*\" in *try-out*) echo ok; exit;; esac\n\
+             echo 'agy-lock: starting agy' >&2\necho 'Gemini Neon'\necho 'Gemini Neon Flash'",
+        );
+        let models = ["Gemini Neon", "Gemini Neon Flash"].map(str::to_string);
+        assert_eq!(
+            super::agent_options(&find),
+            [("agy".to_string(), models.to_vec())]
+        );
+
+        program("systemd-run", "echo 'no user systemd here' >&2; exit 1");
+        assert!(super::agent_options(&find).is_empty());
     }
 
     #[test]

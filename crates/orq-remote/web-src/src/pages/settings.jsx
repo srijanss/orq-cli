@@ -5,7 +5,7 @@ import { Icon } from "../icons.jsx";
 import { endAllSessions, listPasskeys, listSessions, passkeysAvailable, removePasskey, renamePasskey, revokeSession, rotateToken } from "../passkey.js";
 import { API_SERVER_RESTART, SESSION, actionRequest, get, jsonOrNull, passkeyAnswer, pushRequest } from "../api.js";
 import { isPlainLeftClick, navigate } from "../router.js";
-import { SETTING_FIELDS, effortsOf, keptEffort, parseOptions, roleIcon } from "../lib/agents.js";
+import { SETTING_FIELDS, effortsOf, keptEffort, optionsFor, parseOptions, roleIcon } from "../lib/agents.js";
 import { API_SETTINGS, RUN_ID, runHref } from "../lib/paths.js";
 import { projectLabel } from "../lib/projects.js";
 import { isTextList, pushRefusal, reasonOf } from "../lib/replies.js";
@@ -875,8 +875,8 @@ function AgentEditor({ title, role, agent, version, token, onChanged, icon = rol
     try {
       const response = await get(API_SETTINGS + "/options", token);
       if (response.status === 401) return;
-      const listed = response.ok ? parseOptions(await response.json()) : null;
-      if (listed === null || listed.length === 0) {
+      const listed = response.ok ? optionsFor(parseOptions(await response.json()) ?? [], role) : [];
+      if (listed.length === 0) {
         setNote("There are no harnesses to choose from.");
         setPhase("idle");
         return;

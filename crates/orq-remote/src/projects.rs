@@ -2257,17 +2257,8 @@ impl StoreProjects {
             }
         };
         if let Some(chosen) = profiles {
-            let listed = self.model_profiles(&git.root)?;
-            for name in [&chosen.implementer, &chosen.reviewer] {
-                if !listed
-                    .profiles()
-                    .iter()
-                    .any(|profile| &profile.name == name)
-                {
-                    return Ok(RunStart::Refused(orq_core::redact::redact(&format!(
-                        "the profile {name} is not defined in the model profiles"
-                    ))));
-                }
+            if let Some(why) = self.profiles_refusal(&git.root, chosen)? {
+                return Ok(RunStart::Refused(why));
             }
         }
         let Some(launcher) = &self.launcher else {
@@ -2360,6 +2351,54 @@ impl StoreProjects {
     fn model_profiles(&self, root: &Path) -> Result<orq_features::ModelProfiles, String> {
         orq_features::load_model_profiles(&self.roots.config_file(), &root.join(".orq.toml"))
             .map_err(|error| error.to_string())
+    }
+
+    /// Why a run of the project at `root` cannot have the profiles `chosen`, redacted; `None` when it can.
+    fn profiles_refusal(
+        &self,
+        root: &Path,
+        chosen: &orq_core::remote_inbox::LaunchProfiles,
+    ) -> Result<Option<String>, String> {
+        use orq_features::AgentRole::{Implementer, Reviewer};
+        let listed = self.model_profiles(root)?;
+        Ok([
+            (Implementer, &chosen.implementer),
+            (Reviewer, &chosen.reviewer),
+        ]
+        .into_iter()
+        .find_map(|(role, name)| listed.role_refusal(role, name))
+        .map(|why| orq_core::redact::redact(&why)))
+    }
+
+    /// The names of the profiles that can only review, `profiles`' own first: none where this machine does
+    /// not offer the harness they run on.
+    fn reviewer_profiles(&self, profiles: &orq_features::ModelProfiles) -> Vec<String> {
+        use orq_core::remote_inbox::ProjectsProvider;
+        let options = self.setting_options().ok().flatten().unwrap_or_default();
+        let mut names: Vec<String> = Vec::new();
+        for option in options.as_array().into_iter().flatten() {
+            let harness = option["harness"].as_str().unwrap_or_default();
+            if !orq_agents::only_reviews(harness) {
+                continue;
+            }
+            let models: Vec<String> = option["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|model| model.as_str().map(str::to_string))
+                .collect();
+            let files = profiles.profiles().iter().filter(|p| p.harness == harness);
+            let own = orq_features::review_only_profiles(harness, &models);
+            for name in files
+                .map(|p| p.name.clone())
+                .chain(own.into_iter().map(|p| p.name))
+            {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
     }
 
     /// The model and effort of the implementer a run of project `id` would use when a feature names none: the
@@ -2871,6 +2910,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             if !levels.is_empty() {
                 option["efforts"] = serde_json::json!(levels);
             }
+            if orq_agents::only_reviews(&harness) {
+                option["roles"] = serde_json::json!(["reviewer"]);
+            }
             option
         };
         let found: serde_json::Value = listed.into_iter().map(option).collect();
@@ -3091,7 +3133,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
     }
 
     /// The popup's launch picker: the profiles of this machine's config and the project's `.orq.toml`, and the
-    /// implementer and reviewer it preselects. A role whose default cannot be worked out has none.
+    /// implementer and reviewer it preselects. A role whose default cannot be worked out has none. The
+    /// profiles that can only review are apart, in `reviewer_profiles`, left out when there are none.
     fn launch_profiles(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
         let Some(project) = discover(&self.scan_root)
             .into_iter()
@@ -3125,34 +3168,54 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .stored_settings_of(id)?
             .map(|(_, stored)| stored.settings)
             .unwrap_or_default();
+        let reviewer_profiles = self.reviewer_profiles(&profiles);
         let mut project_default = false;
         let mut pick = |own: Option<orq_core::project_settings::ProjectAgent>,
                         machine: Option<String>| match own {
             None => machine,
             Some(agent) => {
-                let found = profiles
-                    .profiles()
-                    .iter()
-                    .find(|p| {
-                        p.harness == agent.harness
-                            && p.model == agent.model
-                            && p.thinking == agent.effort
-                    })
-                    .map(|p| p.name.clone());
+                let of_agent = |p: &orq_features::ModelProfile| {
+                    p.harness == agent.harness
+                        && p.model == agent.model
+                        && p.thinking == agent.effort
+                };
+                let found = if orq_agents::only_reviews(&agent.harness) {
+                    let mut names = reviewer_profiles.iter();
+                    names
+                        .find(|name| profiles.find(name).as_ref().is_some_and(of_agent))
+                        .cloned()
+                } else {
+                    let mut listed = profiles.profiles().iter();
+                    listed.find(|p| of_agent(p)).map(|p| p.name.clone())
+                };
                 project_default |= found.is_none();
                 found
             }
         };
         let implementer = pick(own.implementer, machine_implementer);
-        let reviewer = pick(own.reviewer, machine_reviewer);
+        // A machine reviewer that can only review is picked by its level too, as few files have a profile
+        // for it: a start would otherwise be offered another reviewer first.
+        let role = orq_features::AgentRole::Reviewer;
+        let only_reviews = orq_features::role_fallback(&profiles, &reviewers, role)
+            .ok()
+            .filter(|(model, _)| orq_agents::only_reviews(&model.harness))
+            .map(|(model, _)| orq_core::project_settings::ProjectAgent {
+                harness: model.harness,
+                model: model.model,
+                effort: model.thinking,
+            });
+        let reviewer = pick(own.reviewer.or(only_reviews), machine_reviewer);
         let names: Vec<&str> = profiles
             .profiles()
             .iter()
+            .filter(|profile| !orq_agents::only_reviews(&profile.harness))
             .map(|profile| profile.name.as_str())
             .collect();
-        Ok(Some(
-            serde_json::json!({ "profiles": names, "implementer": implementer, "reviewer": reviewer, "project_default": project_default }),
-        ))
+        let mut offered = serde_json::json!({ "profiles": names, "implementer": implementer, "reviewer": reviewer, "project_default": project_default });
+        if !reviewer_profiles.is_empty() {
+            offered["reviewer_profiles"] = serde_json::json!(reviewer_profiles);
+        }
+        Ok(Some(offered))
     }
 
     /// The project's own settings in this machine's orq.db, keyed by its main checkout, and for each
@@ -3517,11 +3580,14 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         let root = orq_git::resolve_project(&project.path)
             .map_err(|error| format!("{error:?}"))?
             .root;
-        // Only a profile the launch picker offers, as the popup's Switch model allows.
-        if self.model_profiles(&root)?.get(profile).is_none() {
-            return Ok(RunControlOutcome::Refused(orq_core::redact::redact(
-                &format!("the profile {profile} is not defined in the model profiles"),
-            )));
+        // Only a profile the launch picker offers for the role, as the popup's Switch model allows.
+        let agent_role = match role {
+            "implementer" => orq_features::AgentRole::Implementer,
+            _ => orq_features::AgentRole::Reviewer,
+        };
+        let profiles = self.model_profiles(&root)?;
+        if let Some(why) = profiles.role_refusal(agent_role, profile) {
+            return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)));
         }
         match orq_orchestrator::request_model_switch(&store, run, role, profile) {
             Ok(()) => Ok(RunControlOutcome::Done(run.to_string())),

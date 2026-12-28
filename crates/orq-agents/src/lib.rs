@@ -29,14 +29,21 @@ impl Capability {
     }
 }
 
-/// The thinking levels `harness` takes: claude's `--effort` and pi's `--thinking`. Empty for a harness
-/// whose levels are not known here.
+/// The thinking levels `harness` takes: claude's and agy's `--effort` and pi's `--thinking`. Empty for a
+/// harness whose levels are not known here.
 pub fn effort_levels(harness: &str) -> &'static [&'static str] {
     match harness {
         "claude" => &["low", "medium", "high", "xhigh", "max"],
         "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+        "agy" => &["low", "medium", "high"],
         _ => &[],
     }
+}
+
+/// Whether `harness` can be a run's reviewer and nothing else: `agy` (Google Antigravity) has no adapter,
+/// as it runs only in a lock where it can write nothing.
+pub fn only_reviews(harness: &str) -> bool {
+    harness == "agy"
 }
 
 /// The model aliases claude takes besides its full `claude-*` names.
@@ -388,6 +395,21 @@ fn plain(field: &'static str, value: &str) -> Result<(), AdapterError> {
             value: value.to_string(),
         })
     }
+}
+
+/// The reviewer's model as it is written into a prompt. agy names its models with spaces ("Gemini Neon"):
+/// such a name goes in double quotes.
+fn reviewer_model_for_prompt(reviewer: &ModelSpec) -> Result<String, AdapterError> {
+    let model = &reviewer.model;
+    if only_reviews(&reviewer.harness) && model.contains(' ') {
+        let words = model.replace(['(', ')'], "");
+        for word in words.split(' ').filter(|word| !word.is_empty()) {
+            plain("reviewer model", word)?;
+        }
+        return Ok(format!("\"{model}\""));
+    }
+    plain("reviewer model", model)?;
+    Ok(model.clone())
 }
 
 /// An absolute path as it is written into a prompt: bare when it is plain, in double quotes when it holds
@@ -1126,8 +1148,10 @@ fn implement_prompt(
         plain("feature", feature)?;
     }
     plain("implementer model", &request.implementer.model)?;
-    adapter_for(&request.reviewer.harness)?;
-    plain("reviewer model", &request.reviewer.model)?;
+    if !only_reviews(&request.reviewer.harness) {
+        adapter_for(&request.reviewer.harness)?;
+    }
+    let reviewer_model = reviewer_model_for_prompt(&request.reviewer)?;
     // Reviewing again covers what came after the escalated head; the features were already implemented.
     let subject = match &request.review_again {
         Some(again) => {
@@ -1146,8 +1170,8 @@ fn implement_prompt(
         None => command.to_string(),
     };
     let mut prompt = format!(
-        "{command} {subject} --reviewer {} --model {}",
-        request.reviewer.harness, request.reviewer.model
+        "{command} {subject} --reviewer {} --model {reviewer_model}",
+        request.reviewer.harness
     );
     if let Some(thinking) = &request.reviewer.thinking {
         plain("reviewer thinking", thinking)?;

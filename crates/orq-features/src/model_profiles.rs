@@ -195,6 +195,28 @@ impl ModelProfiles {
         self.profiles.iter().find(|p| p.name == name)
     }
 
+    /// The profile a person may pick by `name`: a file's, else one of [`review_only_profiles`].
+    pub fn find(&self, name: &str) -> Option<ModelProfile> {
+        self.get(name)
+            .cloned()
+            .or_else(|| parse_review_only_name(name))
+    }
+
+    /// Why `name` cannot be picked for `role`, as far as its profile alone tells; `None` when it can.
+    pub fn role_refusal(&self, role: AgentRole, name: &str) -> Option<String> {
+        let Some(profile) = self.find(name) else {
+            return Some(format!(
+                "the profile {name} is not defined in the model profiles"
+            ));
+        };
+        (role == AgentRole::Implementer && orq_agents::only_reviews(&profile.harness)).then(|| {
+            format!(
+                "the profile {name} runs on {}, which only reviews; pick another for the implementer",
+                profile.harness
+            )
+        })
+    }
+
     /// The profile name `[roles]` assigns to the role, if any.
     pub fn role_profile_name(&self, role: AgentRole) -> Option<&str> {
         match role {
@@ -221,6 +243,44 @@ impl ModelProfiles {
         };
         entry.as_ref().map(Result::as_ref)
     }
+}
+
+/// The profiles a harness that only reviews has without any file: `<harness>/<model>/<level>`, one for each
+/// model and thinking level. None for any other harness.
+pub fn review_only_profiles(harness: &str, models: &[String]) -> Vec<ModelProfile> {
+    if !orq_agents::only_reviews(harness) {
+        return Vec::new();
+    }
+    models
+        .iter()
+        .flat_map(|model| {
+            orq_agents::effort_levels(harness)
+                .iter()
+                .map(move |level| review_only_profile(harness, model, level))
+        })
+        .collect()
+}
+
+fn review_only_profile(harness: &str, model: &str, level: &str) -> ModelProfile {
+    ModelProfile {
+        name: format!("{harness}/{model}/{level}"),
+        harness: harness.to_string(),
+        model: model.to_string(),
+        thinking: Some(level.to_string()),
+        provider: None,
+    }
+}
+
+/// Reads a name [`review_only_profiles`] gives. The model is not looked up: the run finds out.
+fn parse_review_only_name(name: &str) -> Option<ModelProfile> {
+    let (harness, rest) = name.split_once('/')?;
+    let (model, level) = rest.rsplit_once('/')?;
+    let known = orq_agents::only_reviews(harness)
+        && orq_agents::effort_levels(harness).contains(&level)
+        && !model.is_empty()
+        && model.trim() == model
+        && !model.chars().any(char::is_control);
+    known.then(|| review_only_profile(harness, model, level))
 }
 
 /// One file's contribution before merging.

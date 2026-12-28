@@ -8,9 +8,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use orq_orchestrator::{
-    fix_now_findings, land_on_target_reviewed, review_ready_message, run_delivery_review,
-    AgentDeliveryReviewer, DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, Event,
-    Landing, ReviewerAgent, ReviewerAnswer,
+    delivery_review_files, fix_now_findings, land_on_target_reviewed, review_ready_message,
+    run_delivery_review, AgentDeliveryReviewer, DeliveryReviewOutcome, DeliveryReviewRequest,
+    DeliveryReviewer, Event, Landing, ReviewerAgent, ReviewerAnswer,
 };
 use serde_json::{json, Value};
 
@@ -473,6 +473,15 @@ fn a_prompt_with_long_notes_and_spec_stays_one_argument_and_points_at_the_whole_
         whole.contains(&request.spec),
         "the file keeps the whole spec"
     );
+    // A reviewer that sees only the files it is given gets every file its prompt names.
+    let given = delivery_review_files(&w.store, "run-1").unwrap();
+    assert!(given.contains(&PathBuf::from(input)), "{given:?}");
+    let diff = given
+        .iter()
+        .find(|file| file.ends_with("delivery-review.diff"))
+        .unwrap();
+    assert!(diff.is_file());
+    assert!(reviewer.prompts[0].contains(diff.to_str().unwrap()));
 }
 
 /// Land the run, with `moved` run on the base checkout after the first review and `checked` run on the

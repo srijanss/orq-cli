@@ -322,6 +322,22 @@ impl TokenUsage {
         Self::read(&result["usage"], names, &result["total_cost_usd"])
     }
 
+    /// The usage of a whole agy session. Google counts the cached input as part of the input, and the
+    /// thinking apart from the output. A subscription has no price per review.
+    pub(crate) fn of_agy(usage: &Value) -> Option<Self> {
+        let names = ["input_tokens", "", "cache_read_tokens", "output_tokens"];
+        let used = Self::read(usage, names, &Value::Null)?;
+        let thinking = match &usage["thinking_tokens"] {
+            Value::Null => 0,
+            thinking => thinking.as_u64()?,
+        };
+        Some(TokenUsage {
+            input: used.input.saturating_sub(used.cached_input),
+            output: used.output.saturating_add(thinking),
+            ..used
+        })
+    }
+
     /// The numbers `usage` has under the names of its input, cache writes, cache reads and output;
     /// `None` when one cannot be read. A harness that names no cache used none.
     fn read(usage: &Value, names: [&str; 4], cost: &Value) -> Option<Self> {
@@ -1056,6 +1072,16 @@ const PROMPT_INPUT_LIMIT: usize = 32 * 1024;
 const EARLIER_LIMIT: usize = 16 * 1024;
 /// The run file the whole input besides the diff is written to, for an input too long for the prompt.
 const INPUT_FILE: &str = "delivery-review-input.md";
+
+/// The run files that a prompt of the delivery review can name, for a reviewer that sees only the files
+/// it is given. Not all of them need to exist.
+pub fn delivery_review_files(store: &RunStore, run_id: &str) -> Result<Vec<PathBuf>, StoreError> {
+    let dir = store.run_dir(run_id)?;
+    Ok([DIFF_FILE, BEFORE_FILE, INPUT_FILE]
+        .map(|name| dir.join(name))
+        .to_vec())
+}
+
 /// How much of why there is no valid answer is kept: the retry quotes it and the run records it.
 const INVALID_REASON_LIMIT: usize = 1024;
 

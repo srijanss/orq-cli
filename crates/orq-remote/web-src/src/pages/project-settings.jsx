@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../icons.jsx";
 import { actionRequest, get, jsonOrNull, pushRequest } from "../api.js";
-import { SETTING_FIELDS, effortsOf, keptEffort, parseOptions, roleIcon } from "../lib/agents.js";
+import { SETTING_FIELDS, effortsOf, keptEffort, optionsFor, parseOptions, roleIcon } from "../lib/agents.js";
 import { API_SETTINGS } from "../lib/paths.js";
 import { pushRefusal } from "../lib/replies.js";
 import { Confirm } from "../components/dialogs.jsx";
@@ -309,7 +309,7 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
       {PROJECT_ROLES.map(([title, role]) => (
         <section key={role} className="card settings-card" data-project-role={role}>
           <SettingsHead icon={roleIcon(role)}>{title}</SettingsHead>
-          <ProjectRoleRows role={role} entry={settings[role]} options={options} choice={editing ? draft[role] : null} editing={editing} disabled={phase !== "editing"} onChoose={(choice) => setDraft({ ...draft, [role]: choice })} />
+          <ProjectRoleRows role={role} entry={settings[role]} options={optionsFor(options, role)} choice={editing ? draft[role] : null} editing={editing} disabled={phase !== "editing"} onChoose={(choice) => setDraft({ ...draft, [role]: choice })} />
         </section>
       ))}
       <section className="card settings-card" data-delivery-settings>

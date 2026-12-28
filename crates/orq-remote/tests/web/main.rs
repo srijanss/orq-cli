@@ -15,6 +15,7 @@ mod web_accept_failure;
 mod web_actions_toggle;
 mod web_after_merge_cleanup;
 mod web_agent_effort;
+mod web_agy_reviewer;
 mod web_all_features_actions;
 mod web_all_projects_queue;
 mod web_app_routes;

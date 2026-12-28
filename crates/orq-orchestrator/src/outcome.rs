@@ -144,6 +144,12 @@ pub(crate) fn run_sanitized(command: Command) -> Result<GitOutput, StoreError> {
 
 /// [`run_sanitized`], with what git printed left as bytes.
 fn run_sanitized_output(mut command: Command) -> Result<Output, StoreError> {
+    sanitize(&mut command);
+    Ok(command.stdin(Stdio::null()).output()?)
+}
+
+/// Removes the repository-selection variables from a git command and disables its prompts.
+pub(crate) fn sanitize(command: &mut Command) {
     // Same list as orq-git: never let the caller's environment pick the repository.
     for name in [
         "GIT_DIR",
@@ -158,5 +164,4 @@ fn run_sanitized_output(mut command: Command) -> Result<Output, StoreError> {
     }
     // Never block on a credential or editor prompt.
     command.envs([("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true")]);
-    Ok(command.stdin(Stdio::null()).output()?)
 }

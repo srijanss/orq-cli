@@ -66,6 +66,14 @@ impl std::fmt::Display for RunModelsError {
             RunModelsError::UnknownProfile { role, name } => {
                 write!(f, "the {role} profile {name:?} is not defined in the model profiles")
             }
+            RunModelsError::ImplementerHarnessUnknown { harness, model }
+                if orq_agents::only_reviews(harness) =>
+            {
+                write!(
+                    f,
+                    "the implementer model {model} runs on {harness}, which only reviews; use claude or pi"
+                )
+            }
             RunModelsError::ImplementerHarnessUnknown { harness, model } => write!(
                 f,
                 "the implementer model {model} uses the unknown harness {harness:?}; use claude or pi"
@@ -96,8 +104,8 @@ fn named(
     name: &str,
 ) -> Result<ResolvedModel, RunModelsError> {
     profiles
-        .get(name)
-        .map(from_profile)
+        .find(name)
+        .map(|profile| from_profile(&profile))
         .ok_or_else(|| RunModelsError::UnknownProfile {
             role,
             name: name.to_string(),

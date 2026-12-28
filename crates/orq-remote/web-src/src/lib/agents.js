@@ -8,11 +8,17 @@ export function roleIcon(role) {
 }
 
 // The options as the server lists them: a harness, the models it allows and, when it has any, the effort
-// levels it takes; nothing else drawn.
+// levels it takes and the only roles it can have; nothing else drawn.
 export function parseOptions(data) {
   const options = data && data.options;
-  const ok = (option) => option !== null && typeof option === "object" && typeof option.harness === "string" && isTextList(option.models) && (option.efforts === undefined || isTextList(option.efforts));
+  const textsOrNone = (list) => list === undefined || isTextList(list);
+  const ok = (option) => option !== null && typeof option === "object" && typeof option.harness === "string" && isTextList(option.models) && textsOrNone(option.efforts) && textsOrNone(option.roles);
   return Array.isArray(options) && options.every(ok) ? options.filter((option) => option.models.length > 0) : null;
+}
+
+// The options `role` can have: one that names no roles can have any.
+export function optionsFor(options, role) {
+  return options.filter((option) => option.roles === undefined || option.roles.includes(role));
 }
 
 // The effort levels a harness option takes; none when it lists none.

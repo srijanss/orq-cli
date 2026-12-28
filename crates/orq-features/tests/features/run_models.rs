@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use orq_features::{
-    load_model_profiles, resolve_run_models, AgentProfile, ModelProfiles, RunModelsError,
-    RunSelection, TddReviewerConfig,
+    load_model_profiles, resolve_run_models, review_only_profiles, AgentProfile, AgentRole,
+    ModelProfiles, ResolvedModel, RunModelsError, RunSelection, TddReviewerConfig,
 };
 
 const USER: &str = r#"
@@ -152,6 +152,88 @@ fn policy_errors_are_typed_for_unknown_names_unknown_implementer_harnesses_and_u
         resolve_run_models(&configured, &default_unlisted, &pick(None, None)),
         Err(RunModelsError::ReviewerNotAllowed { .. })
     ));
+}
+
+#[test]
+fn agy_is_a_reviewer_by_a_files_profile_or_by_its_own_name_and_never_the_implementer() {
+    let text = format!(
+        "{USER}\n[models.team-agy]\nharness = \"agy\"\nmodel = \"Gemini Neon\"\nthinking = \"high\"\n\
+         [models.\"agy/Taken/low\"]\nharness = \"pi\"\nmodel = \"kimi-k3\"\n"
+    );
+    let configured = profiles("agy", &text);
+    let none = config(None, None);
+    let agent = |harness: &str, model: &str, thinking: Option<&str>| ResolvedModel {
+        harness: harness.to_string(),
+        model: model.to_string(),
+        thinking: thinking.map(str::to_string),
+    };
+
+    // A file's profile of the same name comes first.
+    for (name, expected) in [
+        ("team-agy", agent("agy", "Gemini Neon", Some("high"))),
+        (
+            "agy/Gemini Neon Flash/low",
+            agent("agy", "Gemini Neon Flash", Some("low")),
+        ),
+        ("agy/Taken/low", agent("pi", "kimi-k3", None)),
+    ] {
+        let resolved = resolve_run_models(&configured, &none, &pick(None, Some(name))).unwrap();
+        assert_eq!(resolved.reviewer, expected, "{name}");
+        assert_eq!(
+            configured.role_refusal(AgentRole::Reviewer, name),
+            None,
+            "{name}"
+        );
+    }
+
+    for name in [
+        "agy/Gemini Neon/huge",
+        "agy//low",
+        "agy/low",
+        "agy/A\nB/low",
+    ] {
+        assert!(
+            matches!(
+                resolve_run_models(&configured, &none, &pick(None, Some(name))),
+                Err(RunModelsError::UnknownProfile { .. })
+            ),
+            "{name:?}"
+        );
+        assert!(configured
+            .role_refusal(AgentRole::Reviewer, name)
+            .is_some_and(|reason| reason.contains("not defined")));
+    }
+
+    for name in ["team-agy", "agy/Gemini Neon/high"] {
+        let refused = resolve_run_models(&configured, &none, &pick(Some(name), None)).unwrap_err();
+        assert!(
+            matches!(&refused, RunModelsError::ImplementerHarnessUnknown { harness, .. } if harness == "agy"),
+            "{refused:?}"
+        );
+        assert!(configured
+            .role_refusal(AgentRole::Implementer, name)
+            .is_some_and(|reason| reason.contains("implementer")));
+    }
+    assert_eq!(
+        configured.role_refusal(AgentRole::Implementer, "sonnet"),
+        None
+    );
+
+    // What the pickers list is what the names above resolve to.
+    let listed = review_only_profiles("agy", &["Gemini Neon".to_string()]);
+    let names: Vec<&str> = listed.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "agy/Gemini Neon/low",
+            "agy/Gemini Neon/medium",
+            "agy/Gemini Neon/high"
+        ]
+    );
+    for profile in &listed {
+        assert_eq!(configured.find(&profile.name).as_ref(), Some(profile));
+    }
+    assert_eq!(review_only_profiles("pi", &["kimi-k3".to_string()]), []);
 }
 
 #[test]

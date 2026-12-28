@@ -2,7 +2,7 @@ import { cloneElement, useContext, useState } from "react";
 import { Icon } from "../icons.jsx";
 import { usePhone } from "../shell.jsx";
 import { actionRequest, controlPath, jsonOrNull, runPath } from "../api.js";
-import { preselect, readLaunchProfiles } from "../lib/launch.js";
+import { preselect, profilesFor, readLaunchProfiles } from "../lib/launch.js";
 import { RUN_ID } from "../lib/paths.js";
 import { SET_ASIDE_QUESTION, acceptable, dirtyFiles, endingReasonOf } from "../lib/runs.js";
 import { Confirm } from "./dialogs.jsx";
@@ -10,6 +10,8 @@ import { FloatingQuestion, MenuContext, MoreMenu, itemProps } from "./popups.jsx
 import { RunAction } from "./run-action.jsx";
 
 const MODEL_ROLES = ["implementer", "reviewer"];
+// The roles there is a profile to switch to.
+const rolesOf = (offer) => MODEL_ROLES.filter((role) => profilesFor(offer, role).length > 0);
 
 // The popup's Switch model on a paused run: it reads the profiles the launch picker offers, preselects the
 // role's default, and asks with the picked role and profile before posting them. A refused read or switch
@@ -27,9 +29,10 @@ function ModelAction({ run, control }) {
     const { signedOut, reply, text } = await readLaunchProfiles(control);
     if (signedOut) return;
     if (reply !== null) {
+      const [first] = rolesOf(reply);
       setOffer(reply);
-      setRole("implementer");
-      setProfile(preselect(reply, "implementer"));
+      setRole(first);
+      setProfile(preselect(reply, first));
       setPhase("asking");
       return;
     }
@@ -69,13 +72,13 @@ function ModelAction({ run, control }) {
           <label>
             Role{" "}
             <select data-model-role="" value={role} onChange={(event) => pickRole(event.target.value)}>
-              {MODEL_ROLES.map((name) => <option key={name} value={name}>{name}</option>)}
+              {rolesOf(offer).map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>
           <label>
             Profile{" "}
             <select data-model-profile="" value={profile} onChange={(event) => setProfile(event.target.value)}>
-              {offer.profiles.map((name) => <option key={name} value={name}>{name}</option>)}
+              {profilesFor(offer, role).map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>
         </Confirm>

@@ -413,7 +413,8 @@ pub use candidates::{review_candidates, CandidateProblem, ReviewedCandidate, Ver
 
 mod model_profiles;
 pub use model_profiles::{
-    load_model_profiles, FieldProblem, ModelProfile, ModelProfiles, ModelProfilesError,
+    load_model_profiles, review_only_profiles, FieldProblem, ModelProfile, ModelProfiles,
+    ModelProfilesError,
 };
 
 mod eligibility;

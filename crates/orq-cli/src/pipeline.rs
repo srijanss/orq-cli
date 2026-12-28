@@ -526,6 +526,19 @@ fn preflight(options: &Options<'_>, store: &RunStore) -> Result<Preflight, Start
     }) {
         return Err(other(orq_core::project_settings::PUSH_REMOVED));
     }
+    // A resumed run keeps the reviewer it has, unless a switch named another.
+    let kept = resumed
+        .as_ref()
+        .filter(|_| !options.switch_reviewer)
+        .and_then(|plan| plan.from.profiles.get("reviewer"));
+    let reviewer = kept.map_or(&options.reviewer.harness, |profile| &profile.harness);
+    if orq_agents::only_reviews(reviewer) {
+        let program = find_program(reviewer).ok_or_else(|| other(harness_missing(reviewer)))?;
+        if let Some(why) = sandbox_refuses("reviewer", &program) {
+            return Err(other(why));
+        }
+        orq_orchestrator::check_agy(&program).map_err(other)?;
+    }
     // A resumed or published run names nothing new, so it must not need a free name either.
     let naming = if options.publish || resumed.is_some() {
         None
@@ -4723,7 +4736,7 @@ fn delivery_review(
             .collect(),
     };
     let mut agents = DeliveryAgents {
-        reviewer: delivery_agent(record, "reviewer", &options.reviewer),
+        reviewer: delivery_reviewer(store, record, &options.reviewer),
         second: delivery_agent(record, "second agent", implementer),
     };
     orq_orchestrator::run_delivery_review(store, &record.run_id, &request, &mut agents).map(Some)
@@ -4732,7 +4745,7 @@ fn delivery_review(
 /// The agents of a delivery review: the run's reviewer, and its implementer for the second look at
 /// what the reviewer says to fix now. One that cannot be started says why.
 struct DeliveryAgents {
-    reviewer: Result<orq_orchestrator::AgentDeliveryReviewer, String>,
+    reviewer: Result<Box<dyn orq_orchestrator::DeliveryReviewer>, String>,
     second: Result<orq_orchestrator::AgentDeliveryReviewer, String>,
 }
 
@@ -4752,6 +4765,25 @@ impl orq_orchestrator::DeliveryReviewer for DeliveryAgents {
     }
 }
 
+/// The run's reviewer for the delivery review: one that has no read-only mode runs in a lock, where of the
+/// run's own files it can read only those the review names.
+fn delivery_reviewer(
+    store: &RunStore,
+    record: &RunRecord,
+    model: &ResolvedModel,
+) -> Result<Box<dyn orq_orchestrator::DeliveryReviewer>, String> {
+    if !orq_agents::only_reviews(&model.harness) {
+        return Ok(Box::new(delivery_agent(record, "reviewer", model)?));
+    }
+    Ok(Box::new(orq_orchestrator::AgyDeliveryReviewer {
+        agent: reviewer_agent("reviewer", model)?,
+        cwd: record.worktree.clone(),
+        files: orq_orchestrator::delivery_review_files(store, &record.run_id)
+            .map_err(|err| format!("cannot find the files of the review: {err:?}"))?,
+        timeout: DELIVERY_REVIEW_TIMEOUT,
+    }))
+}
+
 /// `model` as an agent of the delivery review, called `role` when it cannot be started: read-only,
 /// in the run's worktree.
 fn delivery_agent(
@@ -4759,20 +4791,28 @@ fn delivery_agent(
     role: &str,
     model: &ResolvedModel,
 ) -> Result<orq_orchestrator::AgentDeliveryReviewer, String> {
+    Ok(orq_orchestrator::AgentDeliveryReviewer {
+        agent: reviewer_agent(role, model)?,
+        cwd: record.worktree.clone(),
+        timeout: DELIVERY_REVIEW_TIMEOUT,
+    })
+}
+
+/// The program of `model` with its settings, or why it cannot be started as the `role`.
+fn reviewer_agent(
+    role: &str,
+    model: &ResolvedModel,
+) -> Result<orq_orchestrator::ReviewerAgent, String> {
     let program = find_program(&model.harness)
         .ok_or_else(|| format!("the {role} {} is not on PATH", model.harness))?;
     if let Some(refused) = sandbox_refuses(role, &program) {
         return Err(refused);
     }
-    Ok(orq_orchestrator::AgentDeliveryReviewer {
-        agent: orq_orchestrator::ReviewerAgent {
-            program,
-            harness: model.harness.clone(),
-            model: model.model.clone(),
-            thinking: model.thinking.clone(),
-        },
-        cwd: record.worktree.clone(),
-        timeout: DELIVERY_REVIEW_TIMEOUT,
+    Ok(orq_orchestrator::ReviewerAgent {
+        program,
+        harness: model.harness.clone(),
+        model: model.model.clone(),
+        thinking: model.thinking.clone(),
     })
 }
 
@@ -4920,7 +4960,7 @@ impl orq_orchestrator::Adviser for ImplementerAdviser {
 
 /// Under `ORQ_TEST_SANDBOX=1` an agent outside the temporary directory (`TMPDIR`, else `/tmp`) is not
 /// started, so a test that gave no fake reviewer never reaches a real model.
-fn sandbox_refuses(role: &str, program: &Path) -> Option<String> {
+pub(crate) fn sandbox_refuses(role: &str, program: &Path) -> Option<String> {
     let sandbox = orq_core::storage::TEST_SANDBOX;
     if std::env::var(sandbox).as_deref() != Ok("1") {
         return None;

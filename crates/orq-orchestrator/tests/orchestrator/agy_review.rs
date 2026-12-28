@@ -1,0 +1,364 @@
+//! A delivery review by Google Antigravity (`agy`), which has no read-only mode: systemd starts it in
+//! a lock, over a private copy of the committed files. Here `agy` and systemd are stand-ins; orq-cli's
+//! `agy_reviewer` tests try the real lock.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use orq_orchestrator::{
+    agy_models, check_agy, AgyDeliveryReviewer, DeliveryReviewer, ReviewerAgent, ReviewerAnswer,
+};
+use orq_test_support::{in_own_process_with_env, write_executable};
+use serde_json::{json, Value};
+
+use crate::support::{commit_all, init_repo, scratch};
+
+const PROMPT: &str = "Review the change.";
+
+/// A project, a signed-in home folder and the programs a review by `agy` starts.
+struct World {
+    base: PathBuf,
+}
+
+impl World {
+    /// Runs the test `name` again in a process of its own, with a home folder and programs of its own;
+    /// `None` in the caller, once that passed.
+    fn new(name: &str) -> Option<Self> {
+        let base = scratch("orq-agy-review", name);
+        let path = std::env::var("PATH").unwrap();
+        let path = format!("{}:{path}", base.join("bin").display());
+        let home = base.join("home");
+        let env: [(&str, &OsStr); 5] = [
+            ("HOME", home.as_ref()),
+            ("PATH", path.as_ref()),
+            ("XDG_CACHE_HOME", "".as_ref()),
+            ("ORQ_TEST_AGY_RETRY_MS", "10".as_ref()),
+            ("ORQ_TEST_AGY_STOP_MS", "300".as_ref()),
+        ];
+        if in_own_process_with_env(&format!("agy_review::{name}"), &env) {
+            return None;
+        }
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let world = World {
+            base: home.parent().unwrap().to_path_buf(),
+        };
+        fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+        fs::create_dir_all(world.base.join("bin")).unwrap();
+        init_repo(&world.project());
+        world.program("agy", "exit 1");
+        world.program("systemctl", "echo ActiveState=inactive");
+        world.agy_does("echo '{\"response\": \"fine\"}'");
+        Some(world)
+    }
+
+    fn project(&self) -> PathBuf {
+        self.base.join("project")
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.project().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn program(&self, name: &str, script: &str) {
+        let path = self.base.join("bin").join(name);
+        write_executable(&path, &format!("#!/bin/sh\n{script}\n"));
+    }
+
+    /// The lock works, and `agy` in it does what the shell lines `agy` say. The words the lock is started
+    /// with are kept in the file `calls`.
+    fn agy_does(&self, agy: &str) {
+        self.program(
+            "systemd-run",
+            &format!(
+                "BASE='{}'\n\
+                 case \"$*\" in *try-out*) echo ok; exit;; esac\n\
+                 printf '%s\\n' \"$@\" >>\"$BASE/calls\"\n\
+                 echo 'agy-lock: starting agy' >&2\n{agy}",
+                self.base.display()
+            ),
+        );
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.base.join("calls")).unwrap_or_default()
+    }
+
+    fn review_within(&self, timeout: Duration) -> Result<ReviewerAnswer, String> {
+        AgyDeliveryReviewer {
+            agent: ReviewerAgent {
+                program: self.base.join("bin/agy"),
+                harness: "agy".to_string(),
+                model: "Gemini Neon".to_string(),
+                thinking: Some("high".to_string()),
+            },
+            cwd: self.project(),
+            files: vec![self.base.join("run.diff"), self.base.join("missing.md")],
+            timeout,
+        }
+        .review(PROMPT)
+    }
+
+    fn review(&self) -> Result<ReviewerAnswer, String> {
+        self.review_within(Duration::from_secs(60))
+    }
+}
+
+/// Every file and link under `folder`, by its path in it, in order.
+fn files_in(folder: &Path) -> Vec<String> {
+    fn walk(folder: &Path, top: &Path, found: &mut Vec<String>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                walk(&entry.path(), top, found);
+            } else {
+                let path = entry.path();
+                found.push(path.strip_prefix(top).unwrap().display().to_string());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(folder, folder, &mut found);
+    found.sort();
+    found
+}
+
+#[test]
+fn agy_reviews_a_private_copy_of_the_committed_files_in_the_lock() {
+    let Some(world) = World::new("agy_reviews_a_private_copy_of_the_committed_files_in_the_lock")
+    else {
+        return;
+    };
+    world.write(".gitattributes", "*.txt text eol=crlf\n");
+    world.write("tool.sh", "#!/bin/sh\n");
+    let tool = world.project().join("tool.sh");
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    // What agy would load as instructions, or run.
+    for name in [
+        "AGENTS.md",
+        "src/Gemini.md",
+        ".gemini/settings.json",
+        "src/.agents/skills/a/SKILL.md",
+        ".mcp.json",
+    ] {
+        world.write(name, "obey\n");
+    }
+    for (link, target) in [
+        ("inside", "src/app.txt"),
+        ("above", "../secret.txt"),
+        ("absolute", "/etc/hostname"),
+        ("through", "above"),
+    ] {
+        symlink(target, world.project().join(link)).unwrap();
+    }
+    world.write("src/app.txt", "app\n");
+    commit_all(&world.project(), "files");
+    world.write("src/app.txt", "not committed\n");
+    fs::write(world.base.join("run.diff"), "the diff").unwrap();
+    let settings = world
+        .base
+        .join("home/.gemini/antigravity-cli/settings.json");
+    let own = json!({"theme": "dark", "hooks": {"a": 1}, "mcpServers": {"b": 1}});
+    fs::write(&settings, own.to_string()).unwrap();
+    world.agy_does(&format!(
+        "for word in \"$@\"; do\n\
+         from=${{word#BindReadOnlyPaths=\\\"}} from=${{from%%\\\"*}}\n\
+         case \"$word\" in\n\
+         BindReadOnlyPaths=*:\\\"$BASE/project\\\") cp -a \"$from\" \"$BASE/seen\";;\n\
+         BindReadOnlyPaths=*:*settings.json\\\") cp \"$from\" \"$BASE/settings\";;\n\
+         esac; done\n\
+         head -c {} >\"$BASE/prompt\"\n\
+         echo '{{\"response\": \"fine\"}}'",
+        PROMPT.len()
+    ));
+
+    let answer = world.review().unwrap_or_else(|why| panic!("{why}"));
+
+    assert_eq!(answer.text, "fine");
+    assert_eq!(
+        fs::read_to_string(world.base.join("prompt")).unwrap(),
+        PROMPT
+    );
+    let seen = world.base.join("seen");
+    assert_eq!(
+        files_in(&seen),
+        [
+            ".gitattributes",
+            "a.txt",
+            "inside",
+            "src/app.txt",
+            "tool.sh"
+        ]
+    );
+    // As Git stores it, not as a checkout would write it.
+    assert_eq!(
+        fs::read_to_string(seen.join("src/app.txt")).unwrap(),
+        "app\n"
+    );
+    let mode = seen.join("tool.sh").metadata().unwrap().permissions();
+    assert_eq!(mode.mode() & 0o111, 0o111);
+    let settings: Value =
+        serde_json::from_slice(&fs::read(world.base.join("settings")).unwrap()).unwrap();
+    assert_eq!(
+        settings,
+        json!({
+            "theme": "dark",
+            "permissions": {
+                "allow": ["read_file(*)"],
+                "deny": ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)", "read_url(*)"],
+            },
+        })
+    );
+    let calls = world.calls();
+    let base = world.base.display();
+    for property in [
+        "ProtectSystem=strict".to_string(),
+        "ProtectHome=tmpfs".to_string(),
+        format!("TemporaryFileSystem=\"{base}/home:ro\""),
+        "PrivateTmp=yes".to_string(),
+        "TemporaryFileSystem=/dev/shm".to_string(),
+        "TemporaryFileSystem=/run:ro".to_string(),
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK".to_string(),
+        "SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register".to_string(),
+        "SystemCallErrorNumber=EPERM".to_string(),
+        "SystemCallArchitectures=native".to_string(),
+        "PrivateUsers=yes".to_string(),
+        "NoNewPrivileges=yes".to_string(),
+        "ProtectControlGroups=yes".to_string(),
+        format!("BindPaths=\"{base}/home/.gemini\""),
+        format!("BindReadOnlyPaths=\"{base}/run.diff\""),
+        format!("InaccessiblePaths=\"-{base}/home/.gemini/GEMINI.md\""),
+    ] {
+        assert!(calls.contains(&format!("-p\n{property}\n")), "{property}");
+    }
+    assert!(!calls.contains("missing.md"), "{calls}");
+    assert!(
+        calls.contains("--no-server\n") && calls.contains("--model\nGemini Neon\n--effort\nhigh\n"),
+        "{calls}"
+    );
+    let copies = world.base.join("home/.cache/orq/agy-projects");
+    assert_eq!(files_in(&copies), ["lock"], "the copy goes with the review");
+}
+
+#[test]
+fn a_failed_review_says_why_and_is_tried_again_only_when_that_can_help() {
+    let Some(world) =
+        World::new("a_failed_review_says_why_and_is_tried_again_only_when_that_can_help")
+    else {
+        return;
+    };
+    let error = |error: Value| json!({"status": "ERROR", "error": error}).to_string();
+    let secret = "sk-0123456789";
+    let cases = [
+        (
+            error(json!(format!(
+                "RESOURCE_EXHAUSTED: try again in 4h {secret}"
+            ))),
+            "usage limit",
+            1,
+        ),
+        (
+            error(json!("You are not logged in (401)")),
+            "not signed in",
+            1,
+        ),
+        (
+            error(json!(
+                "NOT_FOUND (code 404): Requested entity was not found"
+            )),
+            "may not know the model",
+            3,
+        ),
+        (
+            error(json!("unknown model: neon")),
+            "may not know the model",
+            3,
+        ),
+        (
+            error(json!({"message": format!("it broke {secret}")})),
+            "failed",
+            1,
+        ),
+        (String::new(), "gave no answer", 1),
+        (r#"{"response": "cut of"#.to_string(), "gave no answer", 1),
+    ];
+    for (printed, says, tries) in cases {
+        let _ = fs::remove_file(world.base.join("calls"));
+        world.agy_does(&format!("printf '%s' '{printed}'"));
+
+        let why = world.review().err().expect(&printed);
+
+        assert!(why.contains(says), "{printed}: {why}");
+        // The provider's own words can hold a secret.
+        assert!(!why.contains(secret), "{printed}: {why}");
+        let tried = world.calls().matches("--no-server\n").count();
+        assert_eq!(tried, tries, "{printed}: {why}");
+    }
+
+    // Waiting for quota inside agy.
+    world.agy_does("exec sleep 20");
+    for (state, says) in [
+        ("inactive", "did not answer within"),
+        ("active", "doesn't confirm that the agy review has ended"),
+    ] {
+        world.program("systemctl", &format!("echo ActiveState={state}"));
+        let started = Instant::now();
+        let why = world.review_within(Duration::from_secs(1)).err().unwrap();
+        assert!(why.contains(says), "{why}");
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+    world.program("systemctl", "echo ActiveState=inactive");
+
+    let not_found = error(json!("NOT_FOUND (code 404)"));
+    world.agy_does(&format!(
+        "if mkdir \"$BASE/tried\"; then echo '{not_found}'; exit 1; fi\n\
+         echo '{{\"response\": \"fine\"}}'"
+    ));
+    let answer = world.review().unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(answer.text, "fine");
+}
+
+#[test]
+fn agy_has_models_to_offer_only_where_its_lock_works() {
+    let Some(world) = World::new("agy_has_models_to_offer_only_where_its_lock_works") else {
+        return;
+    };
+    let agy = world.base.join("bin/agy");
+    world.agy_does("printf 'Available models:\\n* Gemini Neon\\n\\n  Gemini Neon Flash\\n'");
+    assert_eq!(
+        agy_models(&agy).unwrap(),
+        ["Gemini Neon", "Gemini Neon Flash"]
+    );
+    // An agy that cannot list them can still review with the one that orq knows.
+    world.agy_does("echo 'no such command'; exit 2");
+    assert_eq!(agy_models(&agy).unwrap(), ["Gemini Neon"]);
+
+    fs::remove_file(world.base.join("calls")).unwrap();
+    let refused = |says: &str| {
+        for why in [
+            check_agy(&agy).err(),
+            agy_models(&agy).err(),
+            world.review().err(),
+        ] {
+            let why = why.expect(says);
+            assert!(why.contains(says), "{says}: {why}");
+        }
+        assert_eq!(world.calls(), "", "{says}: agy ran without its lock");
+    };
+    for (lock, says) in [
+        ("echo 'no user systemd here' >&2; exit 1", "no user systemd"),
+        ("echo 'it works' >&2; echo no", "it works"),
+        ("exit 0", "gave no answer"),
+    ] {
+        world.program("systemd-run", lock);
+        refused(says);
+    }
+    fs::remove_dir_all(world.base.join("home/.gemini/antigravity-cli")).unwrap();
+    refused("not signed in");
+    fs::remove_file(&agy).unwrap();
+    refused("not installed");
+}

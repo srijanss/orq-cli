@@ -7,7 +7,7 @@ import { Markdown } from "../markdown.jsx";
 import { actionRequest, controlPath, get, jsonOrNull, todoSend } from "../api.js";
 import { isPlainLeftClick, navigate } from "../router.js";
 import { FEATURES_PER_PAGE, ledgerKindOf, parseFeatures } from "../lib/features.js";
-import { preselect, readLaunchProfiles } from "../lib/launch.js";
+import { preselect, profilesFor, readLaunchProfiles } from "../lib/launch.js";
 import { API_PROJECTS, RUN_ID, featureHref, runHref } from "../lib/paths.js";
 import { parseProjects, projectLabel, startBlockedOf } from "../lib/projects.js";
 import { parseOrchestrations } from "../lib/runs.js";
@@ -59,23 +59,25 @@ function Dependencies({ names, known, hrefFor }) {
 // Project default: a start that names no profiles, so the run uses the project's own agents.
 const PROJECT_DEFAULT = "";
 
-// The launch picker's two choices, the implementer and the reviewer, each from the offered profiles, and
+// The launch picker's two choices, the implementer and the reviewer, each from the profiles offered for it, and
 // Project default when the server offers it, with a hint that it applies to both roles. Each is a labelled
-// field, as in the feature editor.
-function LaunchPickers({ profiles, projectDefault, implementer, reviewer, onImplementer, onReviewer }) {
-  const options = [
+// field, as in the feature editor. A start names both agents or neither, so with no profile for the
+// implementer the reviewer has none to pick either.
+function LaunchPickers({ offer, implementer, reviewer, onImplementer, onReviewer }) {
+  const projectDefault = offer.project_default === true;
+  const optionsOf = (role) => [
     ...(projectDefault ? [<option key={PROJECT_DEFAULT} value={PROJECT_DEFAULT}>Project default</option>] : []),
-    ...profiles.map((name) => <option key={name} value={name}>{name}</option>),
+    ...(offer.profiles.length === 0 ? [] : profilesFor(offer, role)).map((name) => <option key={name} value={name}>{name}</option>),
   ];
   return (
     <>
       <label className="field">
         <span className="field-label">Implementer</span>
-        <select data-launch-implementer="" value={implementer} onChange={(event) => onImplementer(event.target.value)}>{options}</select>
+        <select data-launch-implementer="" value={implementer} onChange={(event) => onImplementer(event.target.value)}>{optionsOf("implementer")}</select>
       </label>
       <label className="field">
         <span className="field-label">Reviewer</span>
-        <select data-launch-reviewer="" value={reviewer} onChange={(event) => onReviewer(event.target.value)}>{options}</select>
+        <select data-launch-reviewer="" value={reviewer} onChange={(event) => onReviewer(event.target.value)}>{optionsOf("reviewer")}</select>
       </label>
       {projectDefault ? <p className="settings-hint muted" data-launch-hint>Project default applies to both roles.</p> : null}
     </>
@@ -105,8 +107,7 @@ function useLaunchChoice() {
   const pickers =
     offer === null ? null : (
       <LaunchPickers
-        profiles={offer.profiles}
-        projectDefault={offer.project_default === true}
+        offer={offer}
         implementer={implementer}
         reviewer={reviewer}
         onImplementer={pick(setImplementer, reviewer, setReviewer, "reviewer")}

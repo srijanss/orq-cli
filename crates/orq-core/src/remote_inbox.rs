@@ -1497,11 +1497,14 @@ fn set_remote_actions(roots: &StorageRoots, body: &[u8], confirm: Option<StepUp>
     }
 }
 
-/// Whether `harness` with `model` is one of `options` (`[{harness, models}]`), exactly as listed.
-pub(crate) fn offered(options: &Value, harness: &str, model: &str) -> bool {
+/// Whether `harness` with `model` is one of `options` (`[{harness, models, roles}]`) for `role`, exactly as
+/// listed. An option that names no roles is for every role.
+fn offered(options: &Value, role: &str, harness: &str, model: &str) -> bool {
     options.as_array().is_some_and(|options| {
         options.iter().any(|option| {
+            let roles = option["roles"].as_array();
             option["harness"] == harness
+                && roles.is_none_or(|roles| roles.iter().any(|offered| offered == role))
                 && option["models"]
                     .as_array()
                     .is_some_and(|models| models.iter().any(|offered| offered == model))
@@ -1619,7 +1622,7 @@ fn set_agents(
     };
     if !chosen
         .iter()
-        .all(|(_, harness, model, _)| offered(&options, harness, model))
+        .all(|(role, harness, model, _)| offered(&options, role, harness, model))
     {
         audit(Outcome::Refused, Some("not an offered harness or model"));
         return error(422, "That harness or model is not one this machine offers");
@@ -2705,7 +2708,7 @@ fn plan_agent_refusal(
         return not_offered();
     }
     match provider.map(|provider| provider.setting_options()) {
-        Some(Ok(Some(options))) if offered(&options, harness, model) => None,
+        Some(Ok(Some(options))) if offered(&options, "draft", harness, model) => None,
         Some(Err(_)) => Some((
             error(500, "the options could not be read"),
             "the options could not be read",
@@ -4607,7 +4610,11 @@ fn save_project_settings(
             "Free disk needed to start must be empty or 1 to 500 GB",
         );
     };
-    let chosen: Vec<&ProjectAgent> = implementer.iter().chain(reviewer.iter()).collect();
+    let chosen: Vec<(&str, &ProjectAgent)> =
+        [("implementer", &implementer), ("reviewer", &reviewer)]
+            .into_iter()
+            .filter_map(|(role, agent)| agent.as_ref().map(|agent| (role, agent)))
+            .collect();
     // Resetting every role names no agent, so it needs nothing offered.
     if !chosen.is_empty() {
         let options = match provider.map(|provider| provider.setting_options()) {
@@ -4623,12 +4630,12 @@ fn save_project_settings(
         };
         if !chosen
             .iter()
-            .all(|agent| offered(&options, &agent.harness, &agent.model))
+            .all(|(role, agent)| offered(&options, role, &agent.harness, &agent.model))
         {
             audit(Outcome::Refused, Some("not an offered harness or model"));
             return error(422, "That harness or model is not one this machine offers");
         }
-        let takes = |agent: &&ProjectAgent| {
+        let takes = |(_, agent): &(&str, &ProjectAgent)| {
             agent.effort.as_deref().is_none_or(|level| {
                 efforts(&options, &agent.harness).is_some_and(|levels| levels.contains(&level))
             })

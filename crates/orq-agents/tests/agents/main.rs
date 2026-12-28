@@ -7,6 +7,7 @@
 //! `--test agents changed_crates_prompt::`.
 
 mod adapters;
+mod agy_reviewer_prompt;
 mod changed_crates_prompt;
 mod chore_prompt;
 mod continuing_prompt;
