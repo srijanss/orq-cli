@@ -145,8 +145,8 @@ fn a_delivery_review_by_agy_is_stored_with_its_findings_and_tokens_and_no_cost()
         "status": "SUCCESS",
         "structured_output": review,
         "usage": {
-            "input_tokens": 1000, "output_tokens": 50, "thinking_tokens": 20,
-            "cache_read_tokens": 400, "total_tokens": 1070,
+            "input_tokens": 27607, "output_tokens": 729, "thinking_tokens": 236,
+            "cache_read_tokens": 52492, "total_tokens": 28336,
         },
     }));
 
@@ -161,7 +161,7 @@ fn a_delivery_review_by_agy_is_stored_with_its_findings_and_tokens_and_no_cost()
     );
     assert_eq!(
         stored["usage"],
-        json!({"input": 600, "cached_input": 400, "output": 70})
+        json!({"input": 27607, "cached_input": 52492, "output": 729})
     );
     let calls = std::fs::read_to_string(world.w.base.join("calls")).unwrap();
     assert!(

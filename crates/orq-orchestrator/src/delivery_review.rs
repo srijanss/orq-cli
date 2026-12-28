@@ -397,20 +397,11 @@ impl TokenUsage {
         Self::read(&result["usage"], names, &result["total_cost_usd"])
     }
 
-    /// The usage of a whole agy session. Google counts the cached input as part of the input, and the
-    /// thinking apart from the output. A subscription has no price per review.
+    /// The usage of a whole agy session. Google counts the cached input apart from the input, and the
+    /// thinking as part of the output. A subscription has no price per review.
     pub(crate) fn of_agy(usage: &Value) -> Option<Self> {
         let names = ["input_tokens", "", "cache_read_tokens", "output_tokens"];
-        let used = Self::read(usage, names, &Value::Null)?;
-        let thinking = match &usage["thinking_tokens"] {
-            Value::Null => 0,
-            thinking => thinking.as_u64()?,
-        };
-        Some(TokenUsage {
-            input: used.input.saturating_sub(used.cached_input),
-            output: used.output.saturating_add(thinking),
-            ..used
-        })
+        Self::read(usage, names, &Value::Null)
     }
 
     /// The numbers `usage` has under the names of its input, cache writes, cache reads and output;
