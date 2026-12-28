@@ -204,12 +204,16 @@ fn what_a_tool_prints_as_an_error_is_no_reason_to_use_the_backup() {
     let hook = json!({"type": "system", "subtype": "hook_response"});
     let hook = format!("{started}\n{hook}");
     let cut_off = format!("{started}\n{{\"type\":\"assistant\",\"mess");
+    let refused = json!({"type": "result", "is_error": true, "api_error_status": 429,
+        "result": "API Error"});
+    let refused = refused.to_string();
     let rate_limit = Some(LostAccess::RateLimit);
     for (tag, harness, stdout, stderr, lost) in [
         ("no-start", "pi", "", limit, rate_limit),
         ("worked", "pi", &*worked.to_string(), limit, None),
         ("file", "pi", "", &*in_a_file, None),
         // Claude says it in its result, never only on its error output.
+        ("claude-refused", "claude", &*refused, "", rate_limit),
         ("claude-empty", "claude", "", limit, None),
         ("claude-text", "claude", "Starting.", limit, None),
         ("claude-started", "claude", &*started, limit, None),
