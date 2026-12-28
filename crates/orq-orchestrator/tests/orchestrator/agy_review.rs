@@ -238,7 +238,8 @@ fn agy_reviews_a_private_copy_of_the_committed_files_in_the_lock() {
         "PrivateUsers=yes".to_string(),
         "NoNewPrivileges=yes".to_string(),
         "ProtectControlGroups=yes".to_string(),
-        format!("BindPaths=\"{base}/home/.gemini\""),
+        // Without what is mounted in it, which could be any other folder.
+        format!("BindPaths=\"{base}/home/.gemini\":\"{base}/home/.gemini\":norbind"),
         format!("BindReadOnlyPaths=\"{base}/run.diff\""),
         format!("InaccessiblePaths=\"-{base}/home/.gemini/GEMINI.md\""),
     ] {
