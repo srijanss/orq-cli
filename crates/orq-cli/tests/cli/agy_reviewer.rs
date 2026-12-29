@@ -277,7 +277,7 @@ fn agy_is_chosen_by_model_and_level_as_the_reviewer_only() {
 #[test]
 fn orq_serve_offers_agy_to_review_a_run_and_not_to_implement_it() {
     let world = AgyWorld::new("offered");
-    world.agy_does("echo 'Gemini Neon'");
+    world.agy_does("printf 'gemini-helium-%s\\tGemini Helium\\n' low medium high");
     world.program("pi", "exit 1");
     let root = std::fs::canonicalize(world.w.repo.root()).unwrap();
     let settings = world.w.roots().config_file();
@@ -303,9 +303,9 @@ fn orq_serve_offers_agy_to_review_a_run_and_not_to_implement_it() {
         offered["reviewer_profiles"],
         json!([
             "team-agy",
-            "agy/Gemini Neon/low",
-            "agy/Gemini Neon/medium",
-            "agy/Gemini Neon/high"
+            "agy/gemini-helium/low",
+            "agy/gemini-helium/medium",
+            "agy/gemini-helium/high"
         ])
     );
 }

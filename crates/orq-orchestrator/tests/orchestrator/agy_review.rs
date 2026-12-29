@@ -475,20 +475,69 @@ fn a_review_whose_output_stays_open_after_systemd_run_ended_fails_in_time() {
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
+/// What agy 1.6.4 prints for `agy models`.
+const LISTED: &str = "\
+Fetching available models...
+gemini-4-neon-high\tGemini Neon (High)
+gemini-4-neon-xhigh\tGemini Neon (Extra High)
+gemini-4-neon-medium\tGemini Neon (Medium)
+gemini-4-neon-low\tGemini Neon (Low)
+gemini-4-carbon-medium\tGemini Carbon (Medium)
+gemini-4-carbon-high\tGemini Carbon (High)
+gemini-4-carbon-low\tGemini Carbon (Low)
+gemini-helium-high\tGemini Helium (High)
+gemini-helium-xhigh\tGemini Helium (Extra High)
+gemini-helium-medium\tGemini Helium (Medium)
+gemini-helium-low\tGemini Helium (Low)
+gemini-4-hydrogen-high\tGemini Hydrogen (High)
+gemini-4-hydrogen-xhigh\tGemini Hydrogen (Extra High)
+gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)
+gemini-4-hydrogen-low\tGemini Hydrogen (Low)
+gemini-pro-orchestrator-neon\tGemini Pro Orchestrator Neon
+gemini-pro-orchestrator\tGemini Pro Orchestrator
+claude-opus-5-5-low\tClaude Opus 5.5 (Low)
+claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)
+claude-opus-5-5-high\tClaude Opus 5.5 (High)
+claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
+claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)
+claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)
+";
+
+#[test]
+fn agy_offers_each_gemini_model_once_without_its_label_and_effort() {
+    let Some(world) = World::new("agy_offers_each_gemini_model_once_without_its_label_and_effort")
+    else {
+        return;
+    };
+    world.agy_does(&format!("cat <<'LISTED'\n{LISTED}LISTED"));
+
+    let models = agy_models(&world.base.join("bin/agy")).unwrap();
+
+    assert_eq!(
+        models,
+        [
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-helium",
+            "gemini-4-hydrogen"
+        ]
+    );
+}
+
 #[test]
 fn agy_has_models_to_offer_only_where_its_lock_works() {
     let Some(world) = World::new("agy_has_models_to_offer_only_where_its_lock_works") else {
         return;
     };
     let agy = world.base.join("bin/agy");
-    world.agy_does("printf 'Available models:\\n* Gemini Neon\\n\\n  Gemini Neon Flash\\n'");
-    assert_eq!(
-        agy_models(&agy).unwrap(),
-        ["Gemini Neon", "Gemini Neon Flash"]
-    );
-    // An agy that cannot list them can still review with the one that orq knows.
-    world.agy_does("echo 'no such command'; exit 2");
-    assert_eq!(agy_models(&agy).unwrap(), ["Gemini Neon"]);
+    // An agy that cannot list them, or lists none to offer, can still review with the one that orq knows.
+    for lists in [
+        "echo 'no such command'; exit 2",
+        "printf 'gemini-pro-orchestrator\\tGemini Pro Orchestrator\\nclaude-opus-5-5-low\\tClaude\\n'",
+    ] {
+        world.agy_does(lists);
+        assert_eq!(agy_models(&agy).unwrap(), ["gemini-4-neon"], "{lists}");
+    }
 
     fs::remove_file(world.base.join("calls")).unwrap();
     let refused = |says: &str| {

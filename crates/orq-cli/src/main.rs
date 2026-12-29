@@ -534,9 +534,11 @@ mod launch_tests {
         program(
             "systemd-run",
             "case \"$*\" in *try-out*) echo ok; exit;; esac\n\
-             echo 'agy-lock: starting agy' >&2\necho 'Gemini Neon'\necho 'Gemini Neon Flash'",
+             echo 'agy-lock: starting agy' >&2\n\
+             printf 'gemini-helium-%s\\tGemini Helium\\n' low medium high\n\
+             printf 'gemini-4-carbon-%s\\tGemini Carbon\\n' low medium high",
         );
-        let models = ["Gemini Neon", "Gemini Neon Flash"].map(str::to_string);
+        let models = ["gemini-helium", "gemini-4-carbon"].map(str::to_string);
         assert_eq!(
             super::agent_options(&find),
             [("agy".to_string(), models.to_vec())]

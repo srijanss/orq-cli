@@ -121,6 +121,63 @@ fn the_settings_take_agy_as_the_reviewer_and_not_as_the_implementer_or_for_a_dra
     assert_eq!(body["settings"]["reviewer"]["project"], agy);
 }
 
+/// `agy` and its lock are stand-ins that list a model as agy 1.6.4 does.
+#[test]
+fn a_model_that_agy_lists_is_saved_as_the_backup_reviewer() {
+    let name = "a_model_that_agy_lists_is_saved_as_the_backup_reviewer";
+    let base = orq_test_support::process_temp_dir().join("agy-listed");
+    let (bin, home) = (base.join("bin"), base.join("home"));
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let env: [(&str, &std::ffi::OsStr); 6] = [
+        ("HOME", home.as_ref()),
+        ("PATH", path.as_ref()),
+        ("XDG_CACHE_HOME", "".as_ref()),
+        ("XDG_CONFIG_HOME", "".as_ref()),
+        ("XDG_DATA_HOME", "".as_ref()),
+        ("XDG_STATE_HOME", "".as_ref()),
+    ];
+    if orq_test_support::in_own_process_with_env(&format!("agy_reviewer::{name}"), &env) {
+        return;
+    }
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let bin = home.with_file_name("bin");
+    std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    for (program, script) in [
+        ("agy", "exit 1"),
+        ("systemctl", "echo ActiveState=inactive"),
+        (
+            "systemd-run",
+            "case \"$*\" in *try-out*) echo ok; exit;; esac\n\
+             echo 'agy-lock: starting agy' >&2\n\
+             echo 'Fetching available models...'\n\
+             for effort in high xhigh medium low; do\n\
+             printf 'gemini-4-carbon-%s\\tGemini Carbon (%s)\\n' $effort $effort\n\
+             done",
+        ),
+    ] {
+        let script = format!("#!/bin/sh\n{script}\n");
+        orq_test_support::write_executable(&bin.join(program), &script);
+    }
+    let offered = orq_orchestrator::agy_models(&bin.join("agy")).unwrap();
+    let (s, _alpha) = setup("agy-listed-backup");
+    let backup = json!({"harness": "agy", "model": offered.last(), "effort": "low"});
+    let body = json!({
+        "implementer": null, "reviewer": null, "backup_reviewer": backup,
+        "delivery": "merge_local", "revision": 0, "max_active_runs": null, "min_free_disk_gb": null
+    });
+
+    let path = "/api/projects/alpha/settings";
+    let (status, body) = ask_with(&s, Some(offered), Arc::default(), "POST", path, body);
+
+    assert_eq!(status, 200, "{body}");
+    let saved = &get(&s, path)["settings"]["backup_reviewer"]["project"];
+    assert_eq!(
+        *saved,
+        json!({"harness": "agy", "model": "gemini-4-carbon", "effort": "low"})
+    );
+}
+
 #[test]
 fn a_run_is_started_queued_and_switched_with_agy_as_its_reviewer_only() {
     let (s, alpha) = setup("agy-runs");

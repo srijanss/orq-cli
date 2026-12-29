@@ -154,8 +154,8 @@ pub fn check_agy(agy: &Path) -> Result<(), String> {
     AgyLock::empty(agy).map(drop)
 }
 
-/// The models that the program `agy` lists, asked in its lock. An error says why it can't review here:
-/// the same as for [`check_agy`].
+/// Google's own models that the program `agy` lists with every effort orq offers, asked in its lock and
+/// named without the effort. An error says why it can't review here: the same as for [`check_agy`].
 pub fn agy_models(agy: &Path) -> Result<Vec<String>, String> {
     let lock = AgyLock::empty(agy)?;
     let locked = lock.wrap(&[lock.agy.clone(), "models".to_string()], "")?;
@@ -164,14 +164,24 @@ pub fn agy_models(agy: &Path) -> Result<Vec<String>, String> {
         Err(NotRun::Lock(why)) => return Err(why),
         _ => String::new(),
     };
-    let named = |line: &str| {
-        let name = line.trim_start_matches(|c: char| !c.is_alphanumeric());
-        let name = name.trim_end();
-        // A heading, or a sentence.
-        let other = name.is_empty() || name.ends_with([':', '.']) || name.len() > 60;
-        (!other).then(|| name.to_string())
+    // Each line is a name that ends in an effort, a tab and a label.
+    let names: Vec<&str> = listed
+        .lines()
+        .filter_map(|line| line.split('\t').next())
+        .map(str::trim)
+        .collect();
+    let takes_each_effort = |model: &str| {
+        let listed_with = |effort| names.contains(&format!("{model}-{effort}").as_str());
+        EFFORTS.into_iter().all(listed_with)
     };
-    let mut models: Vec<String> = listed.lines().filter_map(named).collect();
+    // Without the effort, as agy refuses a name whose effort is not the one it is asked for.
+    let mut models: Vec<String> = names
+        .iter()
+        .filter(|name| name.starts_with("gemini-"))
+        .filter_map(|name| name.strip_suffix("-low"))
+        .filter(|model| takes_each_effort(model))
+        .map(str::to_string)
+        .collect();
     if models.is_empty() {
         models.push(KNOWN_MODEL.to_string());
     }
@@ -182,7 +192,10 @@ pub fn agy_models(agy: &Path) -> Result<Vec<String>, String> {
 const MODELS_WAIT: Duration = Duration::from_secs(10);
 
 /// Offered when `agy` doesn't list its models. The lock was tried with it.
-const KNOWN_MODEL: &str = "Gemini Neon";
+const KNOWN_MODEL: &str = "gemini-4-neon";
+
+/// The efforts that orq offers for `agy`.
+const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
 /// The answer that the prompt of a delivery review asks for.
 fn answer_schema() -> Value {
