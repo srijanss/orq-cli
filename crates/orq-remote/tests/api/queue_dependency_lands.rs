@@ -17,7 +17,7 @@ use orq_core::project_settings::{Delivery, ProjectSettings};
 use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle};
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_orchestrator::RunStore;
+use orq_orchestrator::{record_group, RunStore};
 use orq_remote::projects::{LaunchError, RunLauncher, StoreProjects};
 use serde_json::{json, Value};
 
@@ -127,6 +127,49 @@ fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
 /// A run `run` of DEP-A, going.
 pub(super) fn run_a(s: &Setup, run: &str) {
     seed_run(&s.roots.state, &s.repo, run, "DEP-A");
+}
+
+/// A group's run `run`, led by DEP-LEAD with DEP-A as its later member, going.
+fn run_group(s: &Setup, run: &str) {
+    seed_run(&s.roots.state, &s.repo, run, "DEP-LEAD");
+    let store = RunStore::new(&s.roots.state);
+    let record = store.load(run).unwrap();
+    record_group(&store, &record, &["DEP-LEAD".into(), "DEP-A".into()]).unwrap();
+}
+
+#[test]
+fn test_acceptance_a_later_member_of_a_sent_back_group_holds_its_dependent_until_the_mr_is_merged_and_pulled(
+) {
+    let s = setup("dep-lands-group", Delivery::Review);
+    run_group(&s, "run-1-DEP-LEAD");
+    let head = deliver_a(&s, "run-1-DEP-LEAD", ProviderState::Open);
+    round(&s);
+    assert!(started(&s).is_empty(), "the group's MR is open");
+    assert_eq!(entry_b(&s)["reason"], "waiting for DEP-A (in review)");
+
+    run_group(&s, "run-2-DEP-LEAD");
+    event(
+        &RunStore::new(&s.roots.state),
+        "run-1-DEP-LEAD",
+        "run.resumed",
+        json!({"resumed_as": "run-2-DEP-LEAD"}),
+    );
+    round(&s);
+    assert_eq!(entry_b(&s)["reason"], "waiting for DEP-A (running)");
+
+    end_run(&s, "run-2-DEP-LEAD", "review_ready");
+    merge_on_origin(&s, "run-1-DEP-LEAD");
+    mr(&s, "run-2-DEP-LEAD", &head, ProviderState::Merged);
+    round(&s);
+    assert!(started(&s).is_empty(), "the target lacks the merge");
+    assert_eq!(
+        entry_b(&s)["reason"],
+        "waiting for DEP-A (merged, not pulled)"
+    );
+
+    git(&s.repo, &["pull", "-q", "--ff-only", "origin", "main"]);
+    round(&s);
+    assert_eq!(started(&s), ["DEP-B"]);
 }
 
 /// Ends `run` with `ending` (`merged`, `review_ready`, `failed`, ...).

@@ -281,17 +281,18 @@ pub fn newest_run_of(
     Ok(newest_record(store, project_id, feature_id)?.map(|record| record.run_id))
 }
 
-/// [`newest_run_of`] for each of `features` at once, in one pass over the runs: each feature that ran,
-/// to its newest run. Nothing is reconciled or changed.
+/// The newest run of each of `features` that ran, in one pass over the runs. Unlike
+/// [`newest_run_of`], a group's run counts for every one of its members, not only the one leading
+/// it. Nothing is reconciled or changed.
 pub fn newest_runs_of(
     store: &RunStore,
     project_id: &str,
     features: &[&str],
 ) -> Result<std::collections::HashMap<String, String>, String> {
-    let mut latest: std::collections::HashMap<String, RunOrder> = std::collections::HashMap::new();
-    let mut runs = std::collections::HashMap::new();
+    let mut latest: std::collections::HashMap<String, (RunOrder, String)> =
+        std::collections::HashMap::new();
     if features.is_empty() {
-        return Ok(runs);
+        return Ok(std::collections::HashMap::new());
     }
     for run_id in store
         .run_ids()
@@ -300,19 +301,24 @@ pub fn newest_runs_of(
         let Ok(record) = store.load(&run_id) else {
             continue;
         };
-        if record.project_id != project_id || !features.contains(&record.feature_id.as_str()) {
+        if record.project_id != project_id {
             continue;
         }
-        let order = run_order(&run_id, &store.events(&run_id).unwrap_or_default());
-        if latest
-            .get(&record.feature_id)
-            .is_none_or(|best| *best < order)
-        {
-            latest.insert(record.feature_id.clone(), order);
-            runs.insert(record.feature_id, run_id);
+        let events = store.events(&run_id).unwrap_or_default();
+        for member in members_of(&record, &events) {
+            if !features.contains(&member.as_str()) {
+                continue;
+            }
+            let order = run_order(&run_id, &events);
+            if latest.get(&member).is_none_or(|(best, _)| *best < order) {
+                latest.insert(member, (order, run_id.clone()));
+            }
         }
     }
-    Ok(runs)
+    Ok(latest
+        .into_iter()
+        .map(|(feature, (_, run))| (feature, run))
+        .collect())
 }
 
 fn newest_record(

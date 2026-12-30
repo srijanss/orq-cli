@@ -5,8 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use orq_orchestrator::{
-    check_group_resume, later_run_of, newest_run_of, record_group, resumable_members, RunRecord,
-    RunStore,
+    check_group_resume, later_run_of, newest_run_of, newest_runs_of, record_group,
+    resumable_members, RunRecord, RunStore,
 };
 
 use crate::support::{add_run_worktree, git, init_repo, run_record, scratch, store_failed_run};
@@ -56,6 +56,27 @@ fn the_newest_run_of_a_feature_is_the_one_that_started_last_and_none_when_it_nev
     );
     assert_eq!(newest_run_of(&w.store, "repo-2", "COM-02").unwrap(), None);
     assert_eq!(newest_run_of(&w.store, "repo-1", "COM-09").unwrap(), None);
+}
+
+#[test]
+fn the_newest_run_of_each_feature_counts_the_groups_it_ran_in_as_a_later_member() {
+    let w = world("newest-members");
+    failed_run(&w, "run-1700000001-1", "COM-03", "2026-01-01T00:00:01Z");
+    let group = failed_run(&w, "run-1700000002-1", "COM-02", "2026-01-01T00:00:02Z");
+    record_group(&w.store, &group, &names(&["COM-02", "COM-03", "COM-04"])).unwrap();
+    failed_run(&w, "run-1700000003-1", "COM-04", "2026-01-01T00:00:03Z");
+
+    let newest = newest_runs_of(&w.store, "repo-1", &["COM-03", "COM-04", "COM-09"]).unwrap();
+
+    assert_eq!(
+        newest,
+        [
+            ("COM-03", "run-1700000002-1"),
+            ("COM-04", "run-1700000003-1")
+        ]
+        .map(|(feature, run)| (feature.to_string(), run.to_string()))
+        .into()
+    );
 }
 
 #[test]
