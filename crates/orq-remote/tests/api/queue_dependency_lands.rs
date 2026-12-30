@@ -172,6 +172,21 @@ fn test_acceptance_a_later_member_of_a_sent_back_group_holds_its_dependent_until
     assert_eq!(started(&s), ["DEP-B"]);
 }
 
+#[test]
+fn a_group_run_with_an_unreadable_event_holds_the_dependent_of_a_later_member() {
+    let s = setup("dep-lands-group-corrupt", Delivery::MergeLocal);
+    run_group(&s, "run-1-DEP-LEAD");
+    let events = s.roots.state.join("runs/run-1-DEP-LEAD/events.jsonl");
+    let text = std::fs::read_to_string(&events).unwrap();
+    std::fs::write(&events, format!("{text}not an event\n")).unwrap();
+    round(&s);
+    assert!(started(&s).is_empty(), "no sign the group's work landed");
+    assert_eq!(
+        entry_b(&s)["reason"],
+        "waiting for DEP-A (its run cannot be read)"
+    );
+}
+
 /// Ends `run` with `ending` (`merged`, `review_ready`, `failed`, ...).
 fn end_run(s: &Setup, run: &str, ending: &str) {
     support::end_run(&s.roots, run, ending, AT);

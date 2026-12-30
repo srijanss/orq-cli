@@ -304,7 +304,7 @@ pub fn newest_runs_of(
         if record.project_id != project_id {
             continue;
         }
-        let events = store.events(&run_id).unwrap_or_default();
+        let events = start_and_group(store, &run_id);
         for member in members_of(&record, &events) {
             if !features.contains(&member.as_str()) {
                 continue;
@@ -319,6 +319,34 @@ pub fn newest_runs_of(
         .into_iter()
         .map(|(feature, (_, run))| (feature, run))
         .collect())
+}
+
+/// The first event of run `run_id` and its group note, all that ordering it and naming its members
+/// takes, without parsing the other lines. A line that cannot be read is skipped, so one damaged
+/// line does not hide a group's later members.
+fn start_and_group(store: &RunStore, run_id: &str) -> Vec<Event> {
+    let text = store
+        .run_dir(run_id)
+        .ok()
+        .and_then(|dir| std::fs::read_to_string(dir.join("events.jsonl")).ok())
+        .unwrap_or_default();
+    let mut found: Vec<Event> = Vec::new();
+    for line in text.lines() {
+        if !found.is_empty() && !line.contains(GROUP_EVENT) {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Event>(line) else {
+            continue;
+        };
+        let is_group = event.kind == GROUP_EVENT;
+        if is_group || found.is_empty() {
+            found.push(event);
+        }
+        if is_group {
+            break;
+        }
+    }
+    found
 }
 
 fn newest_record(

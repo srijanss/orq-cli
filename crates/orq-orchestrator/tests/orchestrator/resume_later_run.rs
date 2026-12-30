@@ -80,6 +80,26 @@ fn the_newest_run_of_each_feature_counts_the_groups_it_ran_in_as_a_later_member(
 }
 
 #[test]
+fn a_group_run_with_an_unreadable_event_is_still_the_newest_run_of_its_later_members() {
+    let w = world("newest-members-unreadable");
+    failed_run(&w, "run-1700000001-1", "COM-03", "2026-01-01T00:00:01Z");
+    let group = failed_run(&w, "run-1700000002-1", "COM-02", "2026-01-01T00:00:02Z");
+    record_group(&w.store, &group, &names(&["COM-02", "COM-03"])).unwrap();
+    let events = w
+        .repo
+        .parent()
+        .unwrap()
+        .join("state/runs/run-1700000002-1/events.jsonl");
+    let text = fs::read_to_string(&events).unwrap();
+    // As a line being appended, or one damaged on disk, ahead of the group's note.
+    fs::write(&events, format!("{{\"cut\n{text}not an event\n")).unwrap();
+
+    let newest = newest_runs_of(&w.store, "repo-1", &["COM-03"]).unwrap();
+
+    assert_eq!(newest["COM-03"], "run-1700000002-1");
+}
+
+#[test]
 fn an_earlier_run_whose_feature_a_later_group_run_took_is_refused_saying_so() {
     let w = world("taken");
     failed_run(&w, "run-1700000001-1", "COM-02", "2026-01-01T00:00:01Z");
