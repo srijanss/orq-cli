@@ -305,13 +305,12 @@ pub fn newest_runs_of(
             continue;
         }
         let events = start_and_group(store, &run_id);
+        let order = run_order(&run_id, &events);
         for member in members_of(&record, &events) {
-            if !features.contains(&member.as_str()) {
-                continue;
-            }
-            let order = run_order(&run_id, &events);
-            if latest.get(&member).is_none_or(|(best, _)| *best < order) {
-                latest.insert(member, (order, run_id.clone()));
+            if features.contains(&member.as_str())
+                && latest.get(&member).is_none_or(|(best, _)| *best < order)
+            {
+                latest.insert(member, (order.clone(), run_id.clone()));
             }
         }
     }
@@ -736,7 +735,7 @@ fn ci_ended_failing(events: &[Event]) -> bool {
 
 /// When a run began (its first event; RFC 3339 UTC text sorts by time), then its id with number
 /// runs compared as numbers, since ids are `run-<seconds>-<pid>` and pids vary in width.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct RunOrder {
     started: String,
     id: Vec<(u64, String)>,
