@@ -1129,6 +1129,10 @@ fn chore_wording(features: &[&str]) -> Result<String, AdapterError> {
     ))
 }
 
+/// What the session of a group with chores and other features is told of the chores' ledger status, which orq sets
+/// to `awaiting_delivery` before the session starts, whether the chore is built or not.
+const HELD_CHORES: &str = "\n\nIn the feature ledger orq sets each chore of this group to awaiting_delivery when the session starts, so that a feature depending on it can start: that status does not say the chore is built. Tell from the branch's commits whether it is. Do a chore that is not built, or only partly, in its turn, before any feature that depends on it, and never edit the ledger for it.";
+
 /// How the session hands the run's backup reviewer to the review rounds it starts.
 fn backup_reviewer_wording(backup: &ModelSpec) -> Result<String, AdapterError> {
     if !only_reviews(&backup.harness) {
@@ -1223,6 +1227,9 @@ fn implement_prompt(
     prompt.push_str(&reopened_findings_wording(request.reopened_findings)?);
     prompt.push_str(&refactor_wording(request.refactor_features)?);
     prompt.push_str(&chore_wording(request.chore_features)?);
+    if !request.chore_features.is_empty() && !chores_only {
+        prompt.push_str(HELD_CHORES);
+    }
     if request.leave_full_suite_to_gate {
         prompt.push_str("\n\n");
         prompt.push_str(LEAVE_FULL_SUITE_TO_GATE);

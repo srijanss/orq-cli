@@ -72,6 +72,22 @@ fn the_chore_features_of_a_run_are_named_with_how_to_do_and_review_them() {
     }
 }
 
+/// orq holds a chore of a group with other features `awaiting_delivery` before the session builds it, so the session
+/// is told to judge by the commits; a run where no chore is held so is told nothing of it.
+#[test]
+fn a_group_of_chores_and_other_features_is_told_a_held_chore_may_not_be_built() {
+    let held = "that status does not say the chore is built";
+    for (features, chores, told) in [
+        (&["a", "b"][..], &["a"][..], true),
+        (&["a", "b"], &["a", "b"], false),
+        (&["a"], &["a"], false),
+        (&["a", "b"], &[], false),
+    ] {
+        let said = prompt(&request("claude", features, chores)).unwrap();
+        assert_eq!(said.contains(held), told, "{features:?} {chores:?}: {said}");
+    }
+}
+
 /// A resumed run of chores carries on from the branch's commits without opening a feature, and is still told the
 /// work is a chore.
 #[test]

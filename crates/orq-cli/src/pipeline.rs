@@ -1615,10 +1615,12 @@ fn complete_delivered_features(
     }
 }
 
-/// The event naming features a session of the run built, now `awaiting_delivery` on its branch.
+/// The event naming features now `awaiting_delivery` on the run's branch: those a session of the run built, and
+/// a mixed group's chores, held before the session starts.
 const AWAITING_DELIVERY: &str = "ledger.awaiting_delivery";
 
-/// Each of `features` a session of the run built (or a run it resumes built) becomes `awaiting_delivery`
+/// Each of `features` a session of the run built (or a run it resumes built, or a chore its session is about
+/// to work on, which no session marks built) becomes `awaiting_delivery`
 /// on the run's branch, held by the run, until the run delivers or is discarded; a feature a later run
 /// took is left to that run. Recorded as `ledger.awaiting_delivery {features, branch}`. Best effort: a
 /// failure is said.
@@ -1992,6 +1994,23 @@ fn record_session_completed(
         return Vec::new();
     }
     names
+}
+
+/// Those of `features` that `statuses` has `pending` or `in_progress`; none when it could not be read.
+fn still_open(
+    features: &[String],
+    statuses: Option<&[(String, orq_features::LedgerStatus)]>,
+) -> Vec<String> {
+    use orq_core::FeatureStatus::{InProgress, Pending};
+    features
+        .iter()
+        .filter(|name| {
+            statuses.unwrap_or_default().iter().any(|(entry, status)| {
+                entry == *name && matches!(status.known(), Some(Pending | InProgress))
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// Those of `features` that `after` has `completed` and `before` did not.
@@ -4018,6 +4037,15 @@ fn stages(
             );
             let files_before =
                 ledger_target_files(&orq_features::ledger_path(options.project), members);
+            // Nothing in a session marks a chore built, so its group's chores are held before it starts.
+            if ledger.chores.len() < members.len() {
+                await_delivery(
+                    store,
+                    record,
+                    &orq_features::ledger_path(options.project),
+                    &still_open(&ledger.chores, before.as_deref()),
+                );
+            }
             let outcome = run_implement_stage(store, run_id, &session);
             // What the session completed waits for the run to deliver it, whatever the session's ending.
             let completed = record_session_completed(

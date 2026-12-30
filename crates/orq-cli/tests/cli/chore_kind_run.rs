@@ -642,3 +642,147 @@ fn a_stale_tdd_feature_that_cannot_be_closed_stops_the_resumed_run_before_its_se
         "the session is never started: {said}"
     );
 }
+
+/// The group of the chore `setup` and the tdd feature `backend`, which depends on it. Each implement session keeps
+/// its prompt and the ledger it starts with in `seen`.
+struct MixedGroup {
+    w: ProviderWorld,
+}
+
+impl MixedGroup {
+    fn new(tag: &str) -> Self {
+        let w = World::new("orq-mixed-group", tag);
+        std::fs::create_dir_all(w.base.join("seen")).unwrap();
+        w.run_settings("explain_failures = false\n");
+        let group = Self {
+            w: w.with_provider(github().build()),
+        };
+        group.write_pending_ledger();
+        group
+    }
+
+    /// The ledger with both features pending, held by no run.
+    fn write_pending_ledger(&self) {
+        let mut backend = entry("backend", None);
+        backend["dependsOn"] = serde_json::json!(["setup"]);
+        let entries = serde_json::json!([entry("setup", Some("chore")), backend]);
+        write_ledger_bytes(self.w.repo.root(), entries.to_string().as_bytes());
+    }
+
+    /// `orq <args>` with sessions that are `agent`; with `completes` the implement session sets what is still
+    /// pending completed, as the TDD tool does for a feature it finishes.
+    fn orq(&self, agent: &FakeAgent, completes: bool, args: &[&str]) -> Output {
+        let ledger = self.w.repo.root().join(".tdd-features.json");
+        let complete = if completes {
+            format!(
+                "sed -i -E 's/\"status\": ?\"pending\"/\"status\":\"completed\"/g' '{}'",
+                ledger.display()
+            )
+        } else {
+            String::new()
+        };
+        let first = format!(
+            "case \"$*\" in *'Before start_review'*)\nprintf '%s' \"$*\" > '{seen}/prompt'\ncp '{ledger}' '{seen}/ledger'\n{complete}\n;; esac",
+            seen = self.w.base.join("seen").display(),
+            ledger = ledger.display(),
+        );
+        agent_script(&self.w.base.join("bin/claude"), &first, agent);
+        orq_in_project(&self.w, args)
+    }
+
+    fn run(&self, agent: &FakeAgent, completes: bool) -> Output {
+        let args = [
+            "run",
+            "--group",
+            "setup,backend",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--no-ci-check",
+        ];
+        self.orq(agent, completes, &args)
+    }
+
+    /// A run whose session commits something else and fails, with neither feature built.
+    fn stopped_run(&self) -> String {
+        let agent = FakeAgent::builder()
+            .write_file("notes.txt", "started\n")
+            .commit("wip")
+            .exit_code(3)
+            .build();
+        let out = self.run(&agent, false);
+        assert!(text(&out.stdout).contains("failed"), "{}", printed(&out));
+        self.w.only_run()
+    }
+
+    /// The last session started with the chore held on the branch of `run`, and `backend` still to start.
+    fn assert_session_saw_the_chore_held_by(&self, run: &str, said: &str) {
+        let seen = std::fs::read_to_string(self.w.base.join("seen/ledger")).unwrap();
+        let seen: serde_json::Value = serde_json::from_str(&seen).unwrap();
+        let branch = self.w.store().load(run).unwrap().branch;
+        assert_eq!(seen[0]["status"], "awaiting_delivery", "{seen}\n{said}");
+        assert_eq!(seen[0]["heldOn"], branch.as_str(), "{seen}");
+        assert_eq!(seen[0]["heldBy"], run, "{seen}");
+        assert_eq!(seen[1]["status"], "pending", "{seen}");
+    }
+
+    fn assert_statuses(&self, setup: &str, backend: &str, said: &str) {
+        let root = self.w.repo.root();
+        assert_eq!(status_of(root, "setup"), setup, "{said}");
+        assert_eq!(status_of(root, "backend"), backend, "{said}");
+    }
+}
+
+/// The session of a group starts with its chore held on the run's branch, which the TDD tool counts as a met
+/// dependency there and nowhere else; delivery completes the chore.
+#[test]
+fn a_group_session_starts_with_its_chore_awaiting_delivery_on_the_runs_branch() {
+    let group = MixedGroup::new("run");
+
+    let out = group.run(&finishing("chore(setup): the change"), true);
+
+    let said = printed(&out);
+    assert!(out.status.success(), "{said}");
+    group.assert_session_saw_the_chore_held_by(&group.w.only_run(), &said);
+    group.assert_statuses("completed", "completed", &said);
+}
+
+/// A stopped run keeps its chore held, never completed, and discarding the run makes it pending again.
+#[test]
+fn discarding_a_stopped_group_makes_its_held_chore_pending_again() {
+    let group = MixedGroup::new("discard");
+    let run = group.stopped_run();
+    group.assert_statuses("awaiting_delivery", "pending", "stopped");
+
+    let out = orq_in_project(&group.w, &["run", "discard", &run, "--yes"]);
+
+    let said = printed(&out);
+    assert!(out.status.success(), "{said}");
+    group.assert_statuses("pending", "pending", &said);
+}
+
+/// A run stopped by an orq that left its chore `pending`, and unbuilt, is resumed with the chore held on the run's
+/// branch, and its session is told that status does not say the chore is built.
+#[test]
+fn a_resumed_group_holds_its_pending_chore_and_tells_the_session_it_may_not_be_built() {
+    let group = MixedGroup::new("resume");
+    let first = group.stopped_run();
+    group.write_pending_ledger();
+
+    let out = group.orq(
+        &finishing("chore(setup): the change"),
+        true,
+        &["run", "resume", &first, "--yes", "--no-ci-check"],
+    );
+
+    let said = printed(&out);
+    assert!(said.contains("state: review_ready"), "{said}");
+    group.assert_session_saw_the_chore_held_by(&group.w.resumed_run(&first), &said);
+    let prompt = std::fs::read_to_string(group.w.base.join("seen/prompt")).unwrap();
+    assert!(
+        prompt.contains("that status does not say the chore is built"),
+        "{prompt}"
+    );
+    group.assert_statuses("completed", "completed", &said);
+}
