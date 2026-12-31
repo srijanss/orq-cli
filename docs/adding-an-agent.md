@@ -11,13 +11,27 @@ orq, and its pull request is described from its commits. claude and pi are not p
 The first plug-in is Google Antigravity, `agy`, and it is the example below. It can also be a run's reviewer. That is
 not part of its description: orq starts it for a review in a lock of its own, as it did before it could build.
 
+## Before you add it
+
+Try the real program by hand first. A stand-in written from its manual takes whatever orq gives it, and hides a start
+command that the real one refuses.
+
+1. Run the exact start command you mean to put in `start`, with its flags in that order, and send it `initialize` and
+   `session/new`, one JSON message a line. It has to answer both and not end.
+2. Look in the answer to `session/new` for the options of the model and the thinking level. The current values have to
+   be the ones you started it with. If they are not, the agent ignores them at the start: leave them out of `start`.
+3. Set another model and another level with `session/set_config_option`, and check that the answer shows them.
+
+Then make the stand-in in the tests refuse and ignore what the real program does, as `write_agy_agent` in
+`crates/orq-test-support/src/acp_agent.rs` does for `agy`.
+
 ## What to fill in
 
 | Field | What it says | For `agy` |
 | --- | --- | --- |
 | `name` | The harness name that profiles and settings use. Not one orq already knows. | `agy` |
 | `program` | The program to find on `PATH`. | `agy` |
-| `start` | The arguments that make it speak ACP on its stdin and stdout. `{model}` and `{thinking}` stand for the run's choice. Leave them out when the agent takes them in the session; orq sets them there. Write an option and its level as one argument, `--thinking={thinking}`: orq leaves that argument out when no level was chosen. Never an option that makes the agent approve by itself. | `acp --no-server --model {model} --effort={thinking}`. Without `--no-server` it could use a server that already runs, with settings orq does not know. |
+| `start` | The arguments that make it speak ACP on its stdin and stdout. `{model}` and `{thinking}` stand for the run's choice. Leave them out when the agent takes them in the session; orq sets them there. Write an option and its level as one argument, `--thinking={thinking}`: orq leaves that argument out when no level was chosen. Never an option that makes the agent approve by itself. | `--no-server acp`. Without `--no-server` it could use a server that already runs, with settings orq does not know. It refuses that flag after `acp`, and ignores a model or a level given at the start, so orq sets both in the session. |
 | `env` | Variables its sessions get beyond those every session has. | `SSH_CONNECTION`, as it reads its sign-in without a keyring only in an SSH session. |
 | `own_settings` | Its settings in the person's home folder that could allow something orq refuses, or start something by themselves. See below. | Its permission rules, MCP servers, hooks and plug-ins under `.gemini`. |
 | `thinking_levels` | The levels it takes, lowest first, as the agent itself names them. | `low`, `medium`, `high` |
@@ -82,7 +96,7 @@ Then read the run's log, and check that:
 2. A request names what it is about: the command line, or the file's path. orq refuses what it cannot read, and the
    log shows what that was.
 3. The model and thinking level are the ones you chose. A model or level the agent does not offer stops the run and
-   lists the ones it does.
+   lists the ones it does. An agent that answers with another one than orq set stops the run too.
 4. A refused command does not end the build. Ask for one in the feature's description, `git push` for example.
 5. The project's MCP servers are used, and their calls are allowed as in a Claude session.
 6. The token counts on the run's page are close to what the agent itself says.

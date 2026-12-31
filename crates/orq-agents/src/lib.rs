@@ -170,13 +170,8 @@ const PLUGINS: &[AgentPlugin] = &[
         name: "agy",
         program: "agy",
         // Its server would run on after the session, or be one that runs already with settings orq does not know.
-        start: &[
-            "acp",
-            "--no-server",
-            "--model",
-            "{model}",
-            "--effort={thinking}",
-        ],
+        // The flag is refused after `acp`. A model or an effort given here is ignored: the session sets them.
+        start: &["--no-server", "acp"],
         // It finds its sign-in without a keyring only in an SSH session.
         env: &[("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 22")],
         own_settings: Some(OwnSettings {

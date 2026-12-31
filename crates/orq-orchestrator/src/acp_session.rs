@@ -33,6 +33,8 @@ const RETRY_WAIT: Duration = Duration::from_secs(30);
 const RETRIES: u32 = 3;
 /// How long the last lines on a closed agent's stderr are waited for.
 const LAST_COMPLAINT: Duration = Duration::from_millis(500);
+/// How many of an agent's first lines its reason names when it ends without an answer.
+const FIRST_WORDS: usize = 3;
 /// The error code of an agent nobody is signed in to.
 const AUTH_REQUIRED: i64 = -32000;
 /// How many turns in a row may end on a refusal without the work getting further.
@@ -128,6 +130,7 @@ impl Conversation {
                 last_id: 0,
                 session: String::new(),
                 choices: Vec::new(),
+                chosen: Vec::new(),
                 calls: HashMap::new(),
                 refused: Vec::new(),
                 refused_last: false,
@@ -135,6 +138,8 @@ impl Conversation {
                 progressed: false,
                 saying: String::new(),
                 complaint: String::new(),
+                answered: false,
+                first_words: Vec::new(),
                 tokens: None,
             };
             let _ = done.send(talk.hold());
@@ -290,6 +295,8 @@ struct Talk {
     session: String,
     /// The session's options the agent offers, its model among them.
     choices: Vec<Value>,
+    /// The values the session was given, each with its option's category.
+    chosen: Vec<(&'static str, String)>,
     calls: HashMap<String, Call>,
     /// What was refused in this turn, each with why.
     refused: Vec<String>,
@@ -303,6 +310,11 @@ struct Talk {
     saying: String,
     /// The last line the agent wrote on its stderr.
     complaint: String,
+    /// Whether the agent has answered a request.
+    answered: bool,
+    /// The first lines the agent printed before it answered one: an agent that refuses its arguments says so
+    /// first, and may show its usage after it.
+    first_words: Vec<String>,
     tokens: Option<TokenCounts>,
 }
 
@@ -480,7 +492,7 @@ impl Talk {
 
     /// Sets the session's option of `category` to `wanted`, by its value or its name, unless the agent was
     /// started with it in the place of `named`.
-    fn choose(&mut self, category: &str, named: &str, wanted: &str) -> Result<(), Stop> {
+    fn choose(&mut self, category: &'static str, named: &str, wanted: &str) -> Result<(), Stop> {
         let plugin = self.order.plugin;
         if plugin.start.iter().any(|argument| argument.contains(named)) {
             return Ok(());
@@ -488,7 +500,7 @@ impl Talk {
         let option = self
             .choices
             .iter()
-            .find(|option| option["category"] == category)
+            .find(|option| is_choice_of(option, category))
             .cloned()
             .unwrap_or_default();
         let offered = offered(&option);
@@ -496,7 +508,7 @@ impl Talk {
             .iter()
             .find(|(value, name)| value == wanted || name.eq_ignore_ascii_case(wanted))
         else {
-            let what = category.replace("thought_level", "thinking level");
+            let what = choice_name(category);
             let values: Vec<&str> = offered.iter().map(|(value, _)| value.as_str()).collect();
             let values = match values.is_empty() {
                 true => "none to choose from".to_string(),
@@ -507,6 +519,7 @@ impl Talk {
                 plugin.name
             ))));
         };
+        self.chosen.push((category, value.clone()));
         if option["currentValue"] == value.as_str() {
             return Ok(());
         }
@@ -523,6 +536,24 @@ impl Talk {
         let answer = self.request(method, params, self.place.waits.start)?;
         // The thinking levels can depend on the model.
         self.offer(&answer);
+        self.took(&answer)
+    }
+
+    /// Whether the session has every value set so far, as far as the agent's `answer` shows its options. Setting
+    /// one can change another.
+    fn took(&self, answer: &Value) -> Result<(), Stop> {
+        for option in answer["configOptions"].as_array().into_iter().flatten() {
+            for (category, value) in &self.chosen {
+                let current = option["currentValue"].as_str().unwrap_or(value);
+                if is_choice_of(option, category) && current != value {
+                    let what = choice_name(category);
+                    return Err(Stop::Problem(resumable(&format!(
+                        "{} was asked for the {what} {value} and uses {current} instead",
+                        self.order.plugin.name
+                    ))));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -578,7 +609,16 @@ impl Talk {
         let line = summary(Some(line));
         if !line.is_empty() {
             self.write(&format!("stderr {line}"));
+            self.printed(&line);
             self.complaint = line;
+        }
+    }
+
+    /// Keeps a line that is no message of the protocol, if it is one of the first.
+    fn printed(&mut self, line: &str) {
+        let line = summary(Some(line));
+        if !self.answered && !line.is_empty() && self.first_words.len() < FIRST_WORDS {
+            self.first_words.push(line);
         }
     }
 
@@ -595,6 +635,10 @@ impl Talk {
                 Ok(_) => {}
                 Err(_) => break,
             }
+        }
+        if !self.answered && !self.first_words.is_empty() {
+            let said = self.first_words.join("; ");
+            return self.failed("ended before it answered and said", &said, &Value::Null);
         }
         match self.complaint.is_empty() {
             true => Stop::Problem(resumable(&format!(
@@ -645,11 +689,13 @@ impl Talk {
             last_heard = Instant::now();
             // Not a message of the protocol: a program's stray print.
             let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                self.printed(&line);
                 continue;
             };
             if message["method"].is_string() {
                 self.hear(&message)?;
             } else if message["id"] == id {
+                self.answered = true;
                 return Ok(
                     match message.get("error").filter(|error| !error.is_null()) {
                         Some(error) => Err(error.clone()),
@@ -885,6 +931,23 @@ fn go_on(refused: &[String]) -> String {
          not reach the same result by a way around them. Go on with the task and do the rest of it with what \
          is allowed. If all of it is done, or it cannot be done without them, finish as the task says."
     )
+}
+
+/// Whether `option` of a session is the one of `category`. The protocol lets an agent leave the category out,
+/// and then only the option's id says it.
+fn is_choice_of(option: &Value, category: &str) -> bool {
+    match option["category"].as_str() {
+        Some(named) => named == category,
+        None => option["id"] == category,
+    }
+}
+
+/// What a person calls the options of `category`.
+fn choice_name(category: &str) -> &str {
+    match category {
+        "thought_level" => "thinking level",
+        other => other,
+    }
 }
 
 /// The values a select option offers, each with its name, those in groups included.

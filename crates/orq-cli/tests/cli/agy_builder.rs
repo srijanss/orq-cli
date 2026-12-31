@@ -2,7 +2,7 @@
 
 use std::process::Output;
 
-use orq_test_support::{write_acp_agent, write_ledger, LedgerEntry};
+use orq_test_support::{write_agy_agent, write_ledger, LedgerEntry};
 use serde_json::json;
 
 use crate::support::{github, stderr, ProviderWorld, World};
@@ -38,19 +38,19 @@ fn world(tag: &str, turns: &str) -> ProviderWorld {
         "[user]\nname = t\nemail = t@example.com\n",
     )
     .unwrap();
-    write_acp_agent(&bin.join("agy"), MODELS, turns);
+    write_agy_agent(&bin.join("agy"), MODELS, turns);
     w.with_provider(github().build())
 }
 
 /// Runs COM-01 with `agy` as the implementer.
 fn run(w: &ProviderWorld) -> Output {
-    run_with(w, &[])
+    run_with(w, "agy/gemini-4-neon/high", &[])
 }
 
-/// The same with `extra` arguments.
-fn run_with(w: &ProviderWorld, extra: &[&str]) -> Output {
+/// The same with the implementer named and `extra` arguments.
+fn run_with(w: &ProviderWorld, implementer: &str, extra: &[&str]) -> Output {
     w.run_feature(&w.path, "COM-01")
-        .args(["--no-ci-check", "--implementer", "agy/gemini-4-neon/high"])
+        .args(["--no-ci-check", "--implementer", implementer])
         .args(extra)
         .env("HOME", w.base.join("home"))
         .output()
@@ -67,7 +67,7 @@ fn a_claude_model_named_for_the_run_or_in_its_settings_is_refused_before_agy_sta
         let w = world(tag, BUILD);
         w.run_settings(settings);
 
-        let refused = run_with(&w, extra);
+        let refused = run_with(&w, "agy/gemini-4-neon/high", extra);
 
         let said = stderr(&refused);
         assert!(!refused.status.success(), "{tag}: {said}");
@@ -105,11 +105,19 @@ fn a_run_is_built_by_agy_from_start_to_delivery_and_shows_its_tokens() {
         .lines()
         .filter_map(|line| line.strip_prefix("started with "))
         .collect();
-    assert_eq!(
-        starts,
-        ["acp --no-server --model gemini-4-neon --effort=high"],
-        "{sent}"
-    );
+    assert_eq!(starts, ["--no-server acp"], "{sent}");
+}
+
+#[test]
+fn agy_builds_with_the_model_and_the_thinking_level_chosen_for_the_run() {
+    let turns = format!("echo \"builds with $model $effort\" >> \"$log\"\n{BUILD}");
+    let w = world("chosen", &turns);
+
+    let out = run_with(&w, "agy/gemini-helium/low", &[]);
+
+    let sent = sent(&w);
+    assert!(out.status.success(), "{sent}\n{}", stderr(&out));
+    assert!(sent.contains("builds with gemini-helium low"), "{sent}");
 }
 
 #[test]

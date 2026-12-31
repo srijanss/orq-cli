@@ -9,7 +9,7 @@ use orq_orchestrator::{
     run_implement_stage_within, write_run_permissions, ImplementOutcome, ImplementSession,
     StoreError,
 };
-use orq_test_support::{in_own_process_with_env, write_acp_agent};
+use orq_test_support::{in_own_process_with_env, write_acp_agent, write_agy_agent};
 
 use crate::implement_exit_marker::killed_soon;
 use crate::support::{implement_run, init_repo, payloads, ImplementRun};
@@ -43,7 +43,10 @@ pub(crate) fn session_on(
     let notes = write_run_permissions(&run.cwd, &allowed, &logs, "");
     assert!(notes.is_empty(), "{notes:?}");
     let agent = run.root.join("agent");
-    write_acp_agent(&agent, before, turns);
+    match harness {
+        "agy" => write_agy_agent(&agent, before, turns),
+        _ => write_acp_agent(&agent, before, turns),
+    }
     let implementer = ModelSpec {
         harness: harness.to_string(),
         model: model.to_string(),
@@ -521,10 +524,8 @@ fn the_working_time_limit_ends_the_agent_and_all_it_started() {
 
 #[test]
 fn an_agent_that_cannot_go_on_stops_the_run_with_a_reason_to_act_on() {
-    let small_only = "on_new_session() { answer '{\"sessionId\":\"s-1\",\"configOptions\":[{\"id\":\"model\",\
-                      \"category\":\"model\",\"currentValue\":\"small\",\"options\":[{\"value\":\"small\"}]}]}'; }";
     // What the agent does before and in its turns, and what the reason has to name.
-    let cases: [(&str, &str, &str, &[&str]); 11] = [
+    let cases: [(&str, &str, &str, &[&str]); 10] = [
         // What it left behind holds its output open.
         (
             "left",
@@ -571,7 +572,6 @@ fn an_agent_that_cannot_go_on_stops_the_run_with_a_reason_to_act_on() {
             "",
             &["version 2"],
         ),
-        ("model", small_only, "end_turn", &["large", "small"]),
         ("cut", "", "end_turn max_tokens", &["max_tokens"]),
     ];
     for (tag, before, turns, named) in cases {
@@ -593,6 +593,76 @@ fn an_agent_that_cannot_go_on_stops_the_run_with_a_reason_to_act_on() {
     let reason = stopped(&s);
     for name in ["could not start", "another implementer"] {
         assert!(reason.contains(name), "{name}: {reason}");
+    }
+}
+
+#[test]
+fn an_agent_that_does_not_start_as_the_run_chose_stops_the_run_before_its_first_prompt() {
+    // The session's options once `$1` is its model and `$2` its thinking level, of the models `$3`.
+    let options = r#"options() {
+  printf '"configOptions":[{"id":"model","category":"model","currentValue":"%s","options":[%s]},' "$1" "$3"
+  printf '{"id":"effort","category":"thought_level","currentValue":"%s","options":[{"value":"low"},{"value":"high"}]}]' "$2"
+}
+both='{"value":"small"},{"value":"large"}'
+"#;
+    let new = |options: &str| {
+        format!("on_new_session() {{ answer \"{{\\\"sessionId\\\":\\\"s-1\\\",$({options})}}\"; }}")
+    };
+    let set = |options: &str| format!("on_set_option() {{ answer \"{{$({options})}}\"; }}");
+    let begun = new("options small low \"$both\"");
+    // What the agent does at its start, and what the reason has to name. The run chose large and high.
+    let cases: [(&str, String, &[&str]); 6] = [
+        (
+            "no-model",
+            new("options small high '{\"value\":\"small\"}'"),
+            &["the model large", "small"],
+        ),
+        (
+            "no-level",
+            new("options large low \"$both\" | sed 's/,{\"value\":\"high\"}//'"),
+            &["the thinking level high", "low"],
+        ),
+        (
+            "keeps-model",
+            format!("{begun}\n{}", set("options small low \"$both\"")),
+            &["the model large", "small"],
+        ),
+        (
+            "keeps-level",
+            format!("{begun}\n{}", set("options large low \"$both\"")),
+            &["the thinking level high", "low"],
+        ),
+        // The model it had taken is another one once the level is set.
+        (
+            "level-changes-model",
+            format!(
+                "{begun}\nsets=0\non_set_option() {{\n\
+                 sets=$((sets + 1))\n\
+                 case $sets in\n\
+                 1) answer \"{{$(options large low \"$both\")}}\";;\n\
+                 *) answer \"{{$(options small high \"$both\")}}\";;\n\
+                 esac\n}}"
+            ),
+            &["the model large", "small"],
+        ),
+        (
+            "flags",
+            "echo 'flags provided but not defined: -no-server' >&2\n\
+             printf 'Usage of agent:\\n  -help\\n' >&2\n\
+             exit 1"
+                .to_string(),
+            &["flags provided but not defined: -no-server"],
+        ),
+    ];
+    for (tag, before, named) in cases {
+        let s = session(tag, &format!("{options}{before}"), "end_turn");
+
+        let reason = stopped(&s);
+
+        for name in named.iter().chain(&["another implementer"]) {
+            assert!(reason.contains(name), "{tag}: {name}: {reason}");
+        }
+        assert!(prompts(&s.sent()).is_empty(), "{tag}: {}", s.sent());
     }
 }
 

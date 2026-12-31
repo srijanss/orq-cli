@@ -180,16 +180,8 @@ fn agy_builds_with_googles_own_models_and_starts_without_approving_by_itself() {
         .unwrap();
 
     assert_eq!(agy.program, "agy");
-    assert_eq!(
-        agy.start,
-        [
-            "acp",
-            "--no-server",
-            "--model",
-            "{model}",
-            "--effort={thinking}"
-        ]
-    );
+    // It refuses the flag after `acp`, and takes a model and a level only in the session.
+    assert_eq!(agy.start, ["--no-server", "acp"]);
     assert_eq!(agy.thinking_levels, effort_levels("agy"));
     // A model is offered once, without the effort in its name, when it takes each effort orq offers.
     let listed = "Fetching available models...\n\

@@ -49,17 +49,63 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) on_initialize;;
     *'"method":"session/new"'*) on_new_session;;
-    *'"method":"session/set_'*) answer '{"configOptions":[]}';;
+    *'"method":"session/set_'*) on_set_option;;
     *'"method":"session/prompt"'*) turn=$((turn + 1)); on_prompt;;
   esac
 done
 "#;
 
+/// How agy 1.6.7 starts, and the options its sessions have. After `acp` it refuses the flags it takes before it,
+/// and a model or an effort given at the start changes nothing: only the session's options do. `$model` and
+/// `$effort` are what a turn runs with.
+const AGY: &str = r#"
+model=gemini-4-neon
+effort=high
+while [ $# -gt 0 ] && [ "$1" != acp ]; do
+  case "$1" in
+    --model|--effort) shift;;
+    --no-server|--model=*|--effort=*) ;;
+    *) echo "unknown argument: $1" >&2; exit 1;;
+  esac
+  shift
+done
+[ "$1" = acp ] || { echo 'no command given' >&2; exit 1; }
+shift
+unknown=
+for argument in "$@"; do
+  case "$argument" in
+    --effort|--effort=*) ;;
+    --*) argument=${argument%%=*}; unknown="$unknown ${argument#-}";;
+  esac
+done
+[ -z "$unknown" ] || { echo "flags provided but not defined:$unknown" >&2; exit 1; }
+options() {
+  printf '"configOptions":[{"id":"model","currentValue":"%s","options":[{"value":"gemini-4-neon","name":"Gemini Neon"},{"value":"gemini-helium","name":"Gemini Helium"}]},' "$model"
+  printf '{"id":"thought_level","currentValue":"%s","options":[{"value":"low"},{"value":"medium"},{"value":"high"},{"value":"xhigh"}]}]' "$effort"
+}
+on_new_session() { answer "{\"sessionId\":\"s-1\",$(options)}"; }
+on_set_option() {
+  value=${line#*\"value\":\"}
+  value=${value%%\"*}
+  case "$line" in
+    *'"configId":"model"'*) model=$value;;
+    *'"configId":"thought_level"'*) effort=$value;;
+  esac
+  answer "{$(options)}"
+}
+"#;
+
+/// Writes the program `path`: a stand-in for `agy` as [`write_acp_agent`] writes an agent, which starts and
+/// takes its model and effort as the real one does. `before` runs ahead of its look at its arguments.
+pub fn write_agy_agent(path: &Path, before: &str, turns: &str) {
+    write_acp_agent(path, &format!("{before}\n{AGY}"), turns);
+}
+
 /// Writes the program `path`: a coding agent that speaks the Agent Client Protocol and does in each turn what
 /// the shell lines `turns` say, with `$turn` the turn's number and `$line` its request. They can use the
 /// functions above: `say`, `command_line`, `edit`, `ask`, `status`, `update`, `end_turn`, `answer`, `fail`.
-/// `before` runs first and may define `on_initialize` and `on_new_session` anew. Everything orq sends it goes
-/// to `<path>.log`.
+/// `before` runs first and may define `on_initialize`, `on_new_session` and `on_set_option` anew. Everything orq
+/// sends it goes to `<path>.log`.
 pub fn write_acp_agent(path: &Path, before: &str, turns: &str) {
     write_executable(
         path,
@@ -68,6 +114,7 @@ pub fn write_acp_agent(path: &Path, before: &str, turns: &str) {
 {FUNCTIONS}
 on_initialize() {{ answer '{{"protocolVersion":1,"agentCapabilities":{{}}}}'; }}
 on_new_session() {{ answer '{{"sessionId":"s-1","configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"small","options":[{{"value":"small","name":"Small"}},{{"value":"large","name":"Large"}}]}},{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"low","options":[{{"value":"low","name":"Low"}},{{"value":"high","name":"High"}}]}}]}}'; }}
+on_set_option() {{ answer '{{"configOptions":[]}}'; }}
 {before}
 on_prompt() {{
 :

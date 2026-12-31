@@ -1,7 +1,7 @@
 mod acp_agent;
 mod fake_agent;
 
-pub use acp_agent::write_acp_agent;
+pub use acp_agent::{write_acp_agent, write_agy_agent};
 pub use fake_agent::{FakeAgent, FakeAgentBuilder, Run};
 
 mod fake_provider;
