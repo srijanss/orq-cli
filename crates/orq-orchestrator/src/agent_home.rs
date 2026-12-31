@@ -62,10 +62,12 @@ impl AgentHome {
                 continue;
             }
             let theirs = home.join(&inner);
+            // A replaced file's folder is made here too: through a link, the person's own would be written.
             let leads_to_settings = own
                 .folders
                 .iter()
-                .any(|folder| Path::new(folder).starts_with(&inner));
+                .chain(own.replaced.iter().map(|(path, _)| path))
+                .any(|path| Path::new(path).starts_with(&inner));
             if leads_to_settings && theirs.is_dir() {
                 self.fill(home, &inner, own)?;
             } else {
@@ -73,5 +75,30 @@ impl AgentHome {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_file_never_reaches_the_persons_own() {
+        let dir = orq_test_support::process_temp_dir().join("agent-home-replaced");
+        let home = dir.join("person");
+        let theirs = home.join("a/b/settings.json");
+        fs::create_dir_all(home.join("a/b")).unwrap();
+        fs::write(&theirs, "theirs").unwrap();
+        let own = OwnSettings {
+            folders: &[],
+            left_out: &[],
+            replaced: &[("a/b/settings.json", "ours")],
+        };
+
+        let made = AgentHome::make(dir.join("session"), &home, &own).unwrap();
+
+        let replaced = made.path().join("a/b/settings.json");
+        assert_eq!(fs::read_to_string(replaced).unwrap(), "ours");
+        assert_eq!(fs::read_to_string(&theirs).unwrap(), "theirs");
     }
 }
