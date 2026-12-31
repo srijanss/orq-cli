@@ -406,8 +406,9 @@ impl Talk {
 
     /// Whether the turn that just ended did so on a refusal and not because the work is done.
     fn gave_up(&self) -> bool {
-        let unfinished = self.place.marker.is_some() && !self.marked_done();
-        !self.refused.is_empty() && (self.refused_last || unfinished)
+        // Without a marker only a refusal at the very end says the work was given up.
+        let ended_early = self.refused_last || self.place.marker.is_some();
+        !self.marked_done() && !self.refused.is_empty() && ended_early
     }
 
     /// Whether the last turn, which ended with `stop_reason` on the message `said`, ended the work.

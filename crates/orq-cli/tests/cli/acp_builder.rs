@@ -58,11 +58,11 @@ fn a_run_is_built_by_a_plug_in_agent_under_the_runs_own_rules() {
          edit \"$PWD/README.md\" early\n\
          rm .tdd-state.json\n\
          edit \"$PWD/feature.txt\" done\n\
-         command_line 'git push origin HEAD'\n\
          command_line 'git add feature.txt'\n\
          command_line 'git commit -m feature'\n\
          marker=$(printf '%s' \"$line\" | grep -o '/[^ \"]*/implement.done' | head -1)\n\
          edit \"$marker\" OK\n\
+         command_line 'git push origin HEAD'\n\
          end_turn",
     );
     let provider = github().build();
@@ -94,6 +94,11 @@ fn a_run_is_built_by_a_plug_in_agent_under_the_runs_own_rules() {
     assert!(
         stderr.contains("1 edit refused by the TDD phase guard"),
         "{stderr}\n{log}"
+    );
+    let prompts = sent.matches("\"session/prompt\"").count();
+    assert_eq!(
+        prompts, 1,
+        "its work is done, so it is not told to go on after the refusal: {sent}"
     );
     // It is never started the way claude is, not for the pull request's description either.
     let starts: Vec<&str> = sent
