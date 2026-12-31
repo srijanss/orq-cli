@@ -99,10 +99,11 @@ pub fn write_if_version(
         .parse()
         .map_err(|_| failed("the settings could not be read"))?;
     edit(&mut doc);
-    crate::storage::write_atomic(
-        &roots.config,
-        Path::new("config.toml"),
-        doc.to_string().as_bytes(),
-    )
-    .map_err(|_| failed("the settings could not be written"))
+    let edited = doc.to_string();
+    // An edit that was refused, or that asked for what is there, replaces no file.
+    if edited == text {
+        return Ok(());
+    }
+    crate::storage::write_atomic(&roots.config, Path::new("config.toml"), edited.as_bytes())
+        .map_err(|_| failed("the settings could not be written"))
 }

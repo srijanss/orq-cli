@@ -216,6 +216,17 @@ fn an_absent_file_is_created_and_a_broken_one_is_left_alone() {
 }
 
 #[test]
+fn an_edit_that_changes_nothing_leaves_the_file_itself_in_place() {
+    use std::os::unix::fs::MetadataExt;
+    let roots = roots("unchanged");
+    std::fs::write(roots.config_file(), "# mine\nruns = 3\n").unwrap();
+    let file = || std::fs::metadata(roots.config_file()).unwrap().ino();
+    let before = file();
+    write_if_version(&roots, &version(&roots), |_| {}).expect("nothing to write");
+    assert_eq!(file(), before, "the file was replaced");
+}
+
+#[test]
 fn the_version_is_keyed_so_it_is_no_offline_check_on_the_file_text() {
     use sha2::{Digest, Sha256};
     let roots = roots("keyed");
