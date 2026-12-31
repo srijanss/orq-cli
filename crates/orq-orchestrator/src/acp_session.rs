@@ -924,15 +924,19 @@ fn call_text(call: &Value) -> String {
     }
 }
 
-/// The arguments that start `order`'s agent, with the run's model and thinking level where they are named.
+/// The arguments that start `order`'s agent, with the run's model and thinking level where they are named. One
+/// that names the level is left out when none was chosen.
 pub(crate) fn start_arguments(order: &PluginSession) -> Vec<String> {
-    let thinking = order.thinking.as_deref().unwrap_or("");
     let filled = |argument: &&str| {
-        argument
-            .replace("{model}", &order.model)
-            .replace("{thinking}", thinking)
+        let argument = match &order.thinking {
+            Some(thinking) => argument.replace("{thinking}", thinking),
+            None if argument.contains("{thinking}") => return None,
+            None => argument.to_string(),
+        };
+        // Last, as a model's name is any text.
+        Some(argument.replace("{model}", &order.model))
     };
-    order.plugin.start.iter().map(filled).collect()
+    order.plugin.start.iter().filter_map(filled).collect()
 }
 
 /// The place of `order`'s session in `cwd`, which has the environment `env` and ends its work by writing
@@ -950,5 +954,34 @@ pub(crate) fn place(
         waits: Waits::of(env),
         cwd,
         marker: marker.map(Path::to_path_buf),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orq_agents::AgentPlugin;
+
+    #[test]
+    fn the_start_command_names_the_runs_choice_as_it_is_and_no_level_that_was_not_chosen() {
+        let plugin: &'static AgentPlugin = Box::leak(Box::new(AgentPlugin {
+            start: &["acp", "--model={model}", "--thinking={thinking}"],
+            ..orq_agents::plugins()[0]
+        }));
+        let arguments = |model: &str, thinking: Option<&str>| {
+            start_arguments(&PluginSession {
+                plugin,
+                model: model.to_string(),
+                thinking: thinking.map(str::to_string),
+                allowed: Vec::new(),
+                prompt: String::new(),
+            })
+        };
+
+        assert_eq!(
+            arguments("odd{thinking}", Some("high")),
+            ["acp", "--model=odd{thinking}", "--thinking=high"]
+        );
+        assert_eq!(arguments("large", None), ["acp", "--model=large"]);
     }
 }

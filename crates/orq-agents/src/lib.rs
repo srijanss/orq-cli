@@ -49,7 +49,9 @@ pub struct AgentPlugin {
     /// The program looked up on PATH.
     pub program: &'static str,
     /// The arguments that make the program speak the protocol on its stdin and stdout. `{model}` and
-    /// `{thinking}` in one stand for the run's choice; one that is not named here is set in the session.
+    /// `{thinking}` in one stand for the run's choice; one that is not named here is set in the session. The
+    /// argument with `{thinking}` is left out when no level was chosen, so its option belongs in the same
+    /// argument: `--thinking={thinking}`.
     pub start: &'static [&'static str],
     /// The thinking levels it takes, lowest first.
     pub thinking_levels: &'static [&'static str],

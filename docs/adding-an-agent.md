@@ -14,7 +14,7 @@ stopped run. claude and pi are not plug-ins and stay as they are.
 | --- | --- |
 | `name` | The harness name that profiles and settings use. Not `claude`, `pi` or `agy`, which orq already knows. |
 | `program` | The program to find on `PATH`. |
-| `start` | The arguments that make it speak ACP on its stdin and stdout. `{model}` and `{thinking}` stand for the run's choice. Leave them out when the agent takes them in the session; orq sets them there. |
+| `start` | The arguments that make it speak ACP on its stdin and stdout. `{model}` and `{thinking}` stand for the run's choice. Leave them out when the agent takes them in the session; orq sets them there. Write an option and its level as one argument, `--thinking={thinking}`: orq leaves that argument out when no level was chosen. |
 | `thinking_levels` | The levels it takes, lowest first, as the agent itself names them. |
 | `list_models` | The arguments that make it print its models. |
 | `offered_models` | Which of the printed models orq offers. |
