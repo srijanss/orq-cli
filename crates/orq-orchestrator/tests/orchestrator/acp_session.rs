@@ -184,6 +184,19 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
         ),
         ("ask read Read '{\"path\":\".env\"}'", "/.env"),
         (
+            "ask read Read '{\"path\":\"~/notes.txt\"}'",
+            "/notes.txt is",
+        ),
+        (
+            "ask read Read '{\"path\":\"~other/notes.txt\"}'",
+            "/other/notes.txt",
+        ),
+        ("edit '~/new.txt' x", "/new.txt is outside"),
+        (
+            "ask search Find '{\"pattern\":\"~/private/*\"}'",
+            "/private/*",
+        ),
+        (
             "ask execute Run '{\"command\":[\"bash\",\"-lc\",\"git push\"]}'",
             "git push:",
         ),

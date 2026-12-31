@@ -131,6 +131,28 @@ fn text_of<'a>(input: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> 
         .find_map(|(_, value)| value.as_str())
 }
 
+/// The home folder of who orq runs as.
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+/// The path `text` names in `cwd`. A tool of the agent's may read a leading `~` as a shell does, as a home
+/// folder.
+fn path_in(cwd: &Path, text: &str) -> PathBuf {
+    let Some(named) = text.strip_prefix('~') else {
+        return cwd.join(text);
+    };
+    let (user, rest) = named.split_once('/').unwrap_or((named, ""));
+    let home = match user {
+        "" => home(),
+        user => home().with_file_name(user),
+    };
+    // A second `/` would begin a new path.
+    home.join(rest.trim_start_matches('/'))
+}
+
 /// What a tool call, as the agent described it, does. Relative paths are in `cwd`.
 pub(crate) fn action_of(call: &Value, cwd: &Path) -> Action {
     let kind = call["kind"].as_str().unwrap_or("other");
@@ -144,7 +166,7 @@ pub(crate) fn action_of(call: &Value, cwd: &Path) -> Action {
         }
     }
     if let Some(line) = command_of(input, kind, title) {
-        let folder = text_of(input, &FOLDER_KEYS).map(|folder| cwd.join(folder));
+        let folder = text_of(input, &FOLDER_KEYS).map(|folder| path_in(cwd, folder));
         return Action::Command { line, folder };
     }
     let files = changed_files(call, input, cwd);
@@ -159,9 +181,12 @@ pub(crate) fn action_of(call: &Value, cwd: &Path) -> Action {
                 .iter()
                 .filter(|(key, _)| PATTERN_KEYS.contains(&plain_key(key).as_str()))
                 .filter_map(|(_, value)| value.as_str())
-                .map(Path::new)
-                .filter(|path| path.is_absolute() || goes_up(path) || is_secret(path));
-            paths.extend(looked_for.map(|path| cwd.join(path)));
+                .filter(|text| {
+                    let path = Path::new(text);
+                    let from_home = *text == "~" || (text.starts_with('~') && text.contains('/'));
+                    from_home || path.is_absolute() || goes_up(path) || is_secret(path)
+                });
+            paths.extend(looked_for.map(|text| path_in(cwd, text)));
             Action::Read { paths }
         }
         "read" if !paths.is_empty() => Action::Read { paths },
@@ -223,7 +248,7 @@ fn line_of(list: &[Value]) -> String {
 fn changed_files(call: &Value, input: &Map<String, Value>, cwd: &Path) -> Vec<Changed> {
     let mut files: Vec<Changed> = Vec::new();
     let mut add = |path: &str, old: Option<&str>, new: Option<&str>| {
-        let path = cwd.join(path.strip_prefix("file://").unwrap_or(path));
+        let path = path_in(cwd, path.strip_prefix("file://").unwrap_or(path));
         if new.is_none() && files.iter().any(|file| file.path == path) {
             return;
         }
@@ -473,9 +498,7 @@ impl Rules {
         extra: &[String],
         env: &[(String, String)],
     ) -> Result<Rules, String> {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let home = home();
         let mut project = Vec::new();
         for name in ["settings.json", "settings.local.json"] {
             project.push(settings(&worktree.join(".claude").join(name))?);
