@@ -752,7 +752,8 @@ impl Talk {
     }
 
     /// Takes in what the agent says about a tool call, and shows it once it is done. A call that did what the
-    /// agent had to ask for ends the session. One in progress may still be asked for: agy says so first.
+    /// agent had to ask for ends the session. One in progress may still be asked for, as agy says so first, but
+    /// not once it was: then the agent is doing it.
     fn tool_call(&mut self, update: &Value) -> Result<(), Stop> {
         let id = update["toolCallId"].as_str().unwrap_or("").to_string();
         let mut call = self.calls.remove(&id).unwrap_or_default();
@@ -768,6 +769,10 @@ impl Talk {
         let did = match status.as_str() {
             "completed" => true,
             "failed" => !call.refused && matches!(action, Action::Command { .. }),
+            // Said now, and not before the question.
+            "in_progress" => {
+                update["status"] == "in_progress" && (call.refused || call.allowed.is_some())
+            }
             _ => false,
         };
         let mut result = Ok(());
@@ -907,7 +912,7 @@ impl Talk {
     /// Shows how a tool call ended: that it failed, and what a test run counted.
     fn show_result(&mut self, call: &Call, action: &Action, status: &str) {
         let tests = action.tool().ends_with("__run_tests");
-        if status == "completed" && !tests {
+        if status == "in_progress" || (status == "completed" && !tests) {
             return;
         }
         let text = call_text(&call.fields);

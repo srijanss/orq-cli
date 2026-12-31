@@ -78,8 +78,8 @@ refuses the agent's edits to the files there that set rules, servers or hooks.
 - When a turn ends because of a refusal, it tells the agent what was refused and to go on. After three such turns in
   a row without progress, the run stops.
 - When the agent reports an action as completed that the rules do not allow without a question, and it did not ask or
-  orq refused it, the session ends and the run stops. So does a command that ran and failed without a question. An
-  action reported as in progress may still be asked for.
+  orq refused it, the session ends and the run stops. So does a command that ran and failed without a question, and
+  an action in progress after orq refused it. One in progress before any question may still be asked for.
 
 An allowed command can do what the project's scripts can do. There is no lock around the agent.
 

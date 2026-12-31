@@ -1041,6 +1041,19 @@ fn agy_ends_the_session_with_what_it_finished_without_a_yes_and_not_with_what_it
             "command_line 'curl example.org'; status completed".to_string(),
             "curl example.org",
         ),
+        // Once the question is answered, being in progress is doing it.
+        (
+            "command_line 'curl example.org'; status in_progress".to_string(),
+            "curl example.org",
+        ),
+        (
+            "ask execute 'touch built' '{\"command\":\"touch built\"}'\n\
+             call='\"rawInput\":{\"command\":\"curl example.org\"}'\n\
+             update \"{\\\"sessionUpdate\\\":\\\"tool_call_update\\\",\\\"toolCallId\\\":\\\"call-$calls\\\",\
+             \\\"status\\\":\\\"in_progress\\\",$call}\""
+                .to_string(),
+            "curl example.org",
+        ),
         (
             "mcp other begin_step '{}'; status completed".to_string(),
             "mcp__other__begin_step",
