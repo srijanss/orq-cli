@@ -399,7 +399,7 @@ fn an_agent_that_cannot_go_on_stops_the_run_with_a_reason_to_act_on() {
     let small_only = "on_new_session() { answer '{\"sessionId\":\"s-1\",\"configOptions\":[{\"id\":\"model\",\
                       \"category\":\"model\",\"currentValue\":\"small\",\"options\":[{\"value\":\"small\"}]}]}'; }";
     // What the agent does before and in its turns, and what the reason has to name.
-    let cases: [(&str, &str, &str, &[&str]); 10] = [
+    let cases: [(&str, &str, &str, &[&str]); 11] = [
         // What it left behind holds its output open.
         (
             "left",
@@ -412,6 +412,13 @@ fn an_agent_that_cannot_go_on_stops_the_run_with_a_reason_to_act_on() {
             "",
             "fail -32603 'Quota reached for today'",
             &["quota", "for today"],
+        ),
+        // What it means is not on the line that is shown.
+        (
+            "quota-below",
+            "",
+            "fail -32603 'The request failed\\nQuota reached'",
+            &["used up its quota", "The request failed"],
         ),
         (
             "auth",

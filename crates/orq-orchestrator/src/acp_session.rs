@@ -436,8 +436,9 @@ impl Talk {
     /// The reason for an error of the agent's: what it did, its `message` and the error's `code`.
     fn failed(&self, did: &str, message: &str, code: Option<i64>) -> Stop {
         let agent = self.order.plugin.name;
+        let failure = self.order.plugin.failure(message);
         let message = summary(Some(message));
-        let means = match self.order.plugin.failure(&message) {
+        let means = match failure {
             AgentFailure::Quota => format!("{agent} has used up its quota. It {did}: {message}"),
             AgentFailure::Passing => format!("{agent} kept failing. It {did}: {message}"),
             AgentFailure::Other if code != Some(AUTH_REQUIRED) => {
