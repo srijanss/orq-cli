@@ -94,7 +94,9 @@ fn an_agent_builds_with_the_actions_the_rules_allow_and_its_tokens_are_stored() 
         "say 'Repairing the check'\n\
          command_line 'touch built'\n\
          edit \"$PWD/fix.txt\" fixed\n\
-         answer '{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":120,\"cachedReadTokens\":80,\"outputTokens\":30}}'",
+         usage='{\"inputTokens\":120,\"cachedReadTokens\":80,\"outputTokens\":30}'\n\
+         # Some agents name the error that did not happen.\n\
+         send \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"error\\\":null,\\\"result\\\":{\\\"stopReason\\\":\\\"end_turn\\\",\\\"usage\\\":$usage}}\"",
     );
 
     let outcome = s.start();

@@ -641,10 +641,12 @@ impl Talk {
             if message["method"].is_string() {
                 self.hear(&message)?;
             } else if message["id"] == id {
-                return Ok(match message.get("error") {
-                    Some(error) => Err(error.clone()),
-                    None => Ok(message["result"].clone()),
-                });
+                return Ok(
+                    match message.get("error").filter(|error| !error.is_null()) {
+                        Some(error) => Err(error.clone()),
+                        None => Ok(message["result"].clone()),
+                    },
+                );
             }
         }
     }
