@@ -506,6 +506,13 @@ fn the_agent_gets_the_runs_approved_mcp_servers_and_environment() {
         serde_json::json!(["tests", "web", "events", "gone", "unwanted"]);
     settings["disabledMcpjsonServers"] = serde_json::json!(["unwanted"]);
     fs::write(&path, settings.to_string()).unwrap();
+    // The project's own settings name another database: the run's come after them.
+    let projects = serde_json::json!({"env": {"DATABASE": "shared"}});
+    fs::write(
+        s.run.cwd.join(".claude/settings.json"),
+        projects.to_string(),
+    )
+    .unwrap();
 
     let outcome = s.start();
 
@@ -526,10 +533,13 @@ fn the_agent_gets_the_runs_approved_mcp_servers_and_environment() {
         tests["args"],
         serde_json::json!(["-c", "exec run_7", "spare"])
     );
-    for (name, value) in [("LEVEL", "2"), ("DATABASE", "run_7")] {
-        let set = serde_json::json!({"name": name, "value": value});
-        assert!(tests["env"].as_array().unwrap().contains(&set), "{tests}");
-    }
+    assert_eq!(
+        tests["env"],
+        serde_json::json!([
+            {"name": "DATABASE", "value": "run_7"},
+            {"name": "LEVEL", "value": "2"},
+        ])
+    );
     assert_eq!(
         *named("web"),
         serde_json::json!({

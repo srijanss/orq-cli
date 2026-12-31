@@ -14,10 +14,13 @@ const SETTINGS: [&str; 2] = [".claude/settings.json", ".claude/settings.local.js
 /// The environment the settings in `worktree` give a session, without what signs Claude in. Settings that
 /// cannot be read give none: the session's rules stop it for that.
 pub(crate) fn settings_env(worktree: &Path) -> Vec<(String, String)> {
-    let mut env = Vec::new();
+    let mut env: Vec<(String, String)> = Vec::new();
     for name in SETTINGS {
         let settings = settings(&worktree.join(name)).unwrap_or_default();
-        env.extend(texts(&settings["env"]).filter(|(name, _)| !is_claudes(name)));
+        for (name, value) in texts(&settings["env"]).filter(|(name, _)| !is_claudes(name)) {
+            env.retain(|(known, _)| *known != name);
+            env.push((name, value));
+        }
     }
     env
 }
