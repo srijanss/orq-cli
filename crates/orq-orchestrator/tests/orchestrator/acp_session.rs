@@ -199,6 +199,15 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
             "edit \"$PWD/.agents/mcp_config.json\" x",
             "/.agents/mcp_config.json",
         ),
+        (
+            "edit \"$PWD/.agents/extensions/one.json\" x",
+            "/.agents/extensions/one.json",
+        ),
+        (
+            "edit \"$PWD/.agents/policies/one.toml\" x",
+            "/.agents/policies/one.toml",
+        ),
+        ("edit \"$PWD/mcp_config.json\" x", "/mcp_config.json"),
         ("edit \"$PWD/made.txt\" x", "made.txt: made by a script"),
         (
             "ask read Read '{\"path\":\"../outside/notes\"}'",

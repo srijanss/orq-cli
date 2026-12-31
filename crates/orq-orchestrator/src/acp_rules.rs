@@ -390,13 +390,15 @@ fn is_protected(path: &Path) -> bool {
                 "hooks.json",
                 "hooks",
                 "plugins",
+                "extensions",
+                "policies",
             ]
             .contains(&name.as_ref())
         }),
         ".gemini" | ".antigravity" | ".antigravitycli" => true,
         ".git" | ".vscode" | ".idea" | ".husky" => true,
-        ".gitconfig" | ".gitmodules" | ".mcp.json" | ".claude.json" | ".bashrc"
-        | ".bash_profile" | ".profile" | ".zshrc" | ".zprofile" | ".zshenv" => true,
+        ".gitconfig" | ".gitmodules" | ".mcp.json" | "mcp_config.json" | ".claude.json"
+        | ".bashrc" | ".bash_profile" | ".profile" | ".zshrc" | ".zprofile" | ".zshenv" => true,
         _ => false,
     }
 }
