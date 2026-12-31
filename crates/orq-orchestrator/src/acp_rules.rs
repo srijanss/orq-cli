@@ -211,7 +211,7 @@ fn command_of(input: &Map<String, Value>, kind: &str, title: &str) -> Option<Str
         };
         // Some agents give a program and its arguments apart.
         if let Some(arguments) = input.get("args").and_then(Value::as_array) {
-            line = format!("{line} {}", line_of(arguments));
+            line = format!("{line} {}", shell_words(&words_of(arguments)));
         }
         if !lines.contains(&line) {
             lines.push(line);
@@ -226,14 +226,7 @@ fn command_of(input: &Map<String, Value>, kind: &str, title: &str) -> Option<Str
 
 /// The command line that runs the words `list`: the one a shell among them is given, when that is all it does.
 fn line_of(list: &[Value]) -> String {
-    let words: Vec<String> = list
-        .iter()
-        .map(|word| {
-            word.as_str()
-                .map_or_else(|| word.to_string(), str::to_string)
-        })
-        .collect();
-    match words.as_slice() {
+    match words_of(list).as_slice() {
         [shell, option, line]
             if ["sh", "bash", "zsh"].contains(&shell.rsplit('/').next().unwrap_or(shell))
                 && ["-c", "-lc"].contains(&option.as_str()) =>
@@ -242,6 +235,13 @@ fn line_of(list: &[Value]) -> String {
         }
         words => shell_words(words),
     }
+}
+
+fn words_of(list: &[Value]) -> Vec<String> {
+    let text = |word: &Value| word.as_str().map(str::to_string);
+    list.iter()
+        .map(|word| text(word).unwrap_or_else(|| word.to_string()))
+        .collect()
 }
 
 /// The files a call names, with the texts of its diffs.

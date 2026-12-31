@@ -202,6 +202,11 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
             "ask execute Run '{\"command\":[\"bash\",\"-lc\",\"git push\"]}'",
             "git push:",
         ),
+        // The shell is an argument of git's here, and not what runs.
+        (
+            "ask execute Run '{\"command\":\"git\",\"args\":[\"sh\",\"-c\",\"status\"]}'",
+            "git sh -c status",
+        ),
         ("ask other mcp__other__write '{}'", "mcp__other__write"),
         ("ask other Surprise '{}'", "Surprise"),
     ];
