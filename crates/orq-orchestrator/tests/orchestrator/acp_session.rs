@@ -321,6 +321,30 @@ fn a_home_folder_orq_cannot_be_sure_of_is_refused_also_when_a_guess_leads_into_t
 }
 
 #[test]
+fn a_second_slash_after_the_home_sign_does_not_lead_a_command_out_of_the_home_folder() {
+    // The shell reads all three below the home folder, also where the rest is the worktree's own path.
+    let commands = [
+        "cat ~/$PWD/notes",
+        "cat --from=~/$PWD/notes",
+        "cd ~/$PWD && ls",
+    ];
+    let turns = commands.map(|command| format!("command_line \"{command}\"\n"));
+    let turns = format!(
+        "[ $turn = 1 ] || {{ end_turn; return; }}\n{}end_turn",
+        turns.concat()
+    );
+    let s = session("home-slashes", "", &turns);
+    fs::write(s.run.cwd.join("notes"), "x\n").unwrap();
+
+    let outcome = s.start();
+
+    let log = s.log();
+    assert!(outcome.unwrap().success, "{log}");
+    let refused = |line: &&str| line.contains(" refused ") && line.contains("~//");
+    assert_eq!(log.lines().filter(refused).count(), commands.len(), "{log}");
+}
+
+#[test]
 fn an_action_the_agent_did_without_asking_stops_the_run() {
     let before = r#"did() {
   update "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"d-$1-$4\",\"kind\":\"$1\",\"title\":\"$2\",\"rawInput\":$3,\"status\":\"$4\"}"

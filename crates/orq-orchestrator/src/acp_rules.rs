@@ -677,7 +677,8 @@ impl Rules {
             None => Ok(here.join(text)),
             Some("") => Ok(self.home.clone()),
             Some(rest) => match rest.strip_prefix('/') {
-                Some(rest) => Ok(self.home.join(rest)),
+                // A second `/` would begin a new path.
+                Some(rest) => Ok(self.home.join(rest.trim_start_matches('/'))),
                 None => Err(format!("it names the home folder of another user: {text}")),
             },
         }
