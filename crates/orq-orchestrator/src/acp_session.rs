@@ -964,13 +964,23 @@ mod tests {
 
     #[test]
     fn the_start_command_names_the_runs_choice_as_it_is_and_no_level_that_was_not_chosen() {
-        let plugin: &'static AgentPlugin = Box::leak(Box::new(AgentPlugin {
+        // Written out: a release build has no stand-in agent to take the rest from.
+        static PLUGIN: AgentPlugin = AgentPlugin {
+            name: "named",
+            program: "named-agent",
             start: &["acp", "--model={model}", "--thinking={thinking}"],
-            ..orq_agents::plugins()[0]
-        }));
+            thinking_levels: &["high"],
+            list_models: &[],
+            offered_models: |_| Vec::new(),
+            tokens: |_| None,
+            tokens_are_totals: false,
+            quota_errors: &[],
+            sign_in_errors: &[],
+            passing_errors: &[],
+        };
         let arguments = |model: &str, thinking: Option<&str>| {
             start_arguments(&PluginSession {
-                plugin,
+                plugin: &PLUGIN,
                 model: model.to_string(),
                 thinking: thinking.map(str::to_string),
                 allowed: Vec::new(),
