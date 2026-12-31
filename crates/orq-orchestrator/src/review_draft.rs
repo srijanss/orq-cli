@@ -102,6 +102,27 @@ pub fn draft_review_description(
     timeout: Duration,
     drafter: impl FnOnce(&str) -> DraftSession,
 ) -> Result<ReviewDraft, StoreError> {
+    draft_with(store, run_id, |prompt| {
+        run_drafter(&drafter(prompt), timeout)
+    })
+}
+
+/// The title and description for `run_id` from its commits alone, when no session can write them for
+/// `reason`.
+pub fn describe_from_commits(
+    store: &RunStore,
+    run_id: &str,
+    reason: String,
+) -> Result<ReviewDraft, StoreError> {
+    draft_with(store, run_id, |_| Err(reason))
+}
+
+/// Drafts from what `write` answers to the prompt, or from the commits when it gives a reason instead.
+fn draft_with(
+    store: &RunStore,
+    run_id: &str,
+    write: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<ReviewDraft, StoreError> {
     let record = store.load(run_id)?;
     let subjects = commit_subjects(&record)?;
     record_event(
@@ -111,8 +132,7 @@ pub fn draft_review_description(
         serde_json::json!({ "commits": subjects.len() }),
     )?;
 
-    let session = drafter(&build_prompt(&subjects));
-    let draft = match run_drafter(&session, timeout) {
+    let draft = match write(&build_prompt(&subjects)) {
         Ok(text) => match parse_draft(&text) {
             Some((title, body)) => ReviewDraft {
                 title,

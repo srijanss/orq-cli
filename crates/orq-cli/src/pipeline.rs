@@ -4605,7 +4605,15 @@ fn stages(
     let review_url = match existing {
         Some(url) => url,
         None => {
-            let draft =
+            let harness = &options.implementer.harness;
+            let draft = if orq_agents::only_builds(harness) {
+                // Its program is not one to give a prompt with `-p`.
+                orq_orchestrator::describe_from_commits(
+                    store,
+                    run_id,
+                    format!("{harness} only builds"),
+                )?
+            } else {
                 draft_review_description(store, run_id, Duration::from_secs(120), |prompt| {
                     DraftSession {
                         program: claude.to_string_lossy().into_owned(),
@@ -4621,7 +4629,8 @@ fn stages(
                         env: database_env.to_vec(),
                         cwd: worktree.to_path_buf(),
                     }
-                })?;
+                })?
+            };
             let draft = group_draft(draft, options.features);
             let draft = match options.issue {
                 Some(number) => orq_orchestrator::link_issue(draft, number),

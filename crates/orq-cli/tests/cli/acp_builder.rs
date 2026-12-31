@@ -52,7 +52,7 @@ fn a_run_is_built_by_a_plug_in_agent_under_the_runs_own_rules() {
     // The finish marker is outside the worktree, in the run's logs, where the task says it goes.
     write_acp_agent(
         &agent,
-        "",
+        "printf 'started with %s\\n' \"$*\" >> \"$log\"",
         "say 'Adding the feature'\n\
          printf '%s' '{\"stack\":[{\"testFile\":\"t.rs\",\"targetFiles\":[\"lib.rs\"],\"phase\":\"red\"}]}' > .tdd-state.json\n\
          edit \"$PWD/README.md\" early\n\
@@ -95,4 +95,10 @@ fn a_run_is_built_by_a_plug_in_agent_under_the_runs_own_rules() {
         stderr.contains("1 edit refused by the TDD phase guard"),
         "{stderr}\n{log}"
     );
+    // It is never started the way claude is, not for the pull request's description either.
+    let starts: Vec<&str> = sent
+        .lines()
+        .filter_map(|line| line.strip_prefix("started with "))
+        .collect();
+    assert_eq!(starts, ["acp"], "{sent}");
 }
