@@ -8,15 +8,21 @@ use serde_json::{json, Value};
 
 use crate::acp_rules::settings;
 
-/// The settings of a worktree, the later ones over the earlier.
-const SETTINGS: [&str; 2] = [".claude/settings.json", ".claude/settings.local.json"];
+/// The settings of `worktree`, the later ones over the earlier. Those that cannot be read say nothing: the
+/// session's rules stop it for that.
+fn settings_of(worktree: &Path) -> [Value; 2] {
+    [".claude/settings.json", ".claude/settings.local.json"]
+        .map(|name| settings(&worktree.join(name)).unwrap_or_default())
+}
 
-/// The environment the settings in `worktree` give a session, without what signs Claude in. Settings that
-/// cannot be read give none: the session's rules stop it for that.
+/// The environment the settings in `worktree` give a session, without what signs Claude in.
 pub(crate) fn settings_env(worktree: &Path) -> Vec<(String, String)> {
+    env_of(&settings_of(worktree))
+}
+
+fn env_of(settings: &[Value]) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = Vec::new();
-    for name in SETTINGS {
-        let settings = settings(&worktree.join(name)).unwrap_or_default();
+    for settings in settings {
         for (name, value) in texts(&settings["env"]).filter(|(name, _)| !is_claudes(name)) {
             env.retain(|(known, _)| *known != name);
             env.push((name, value));
@@ -62,8 +68,8 @@ impl Servers {
                 return servers;
             }
         };
-        let read = |name: &str| settings(&worktree.join(name)).unwrap_or_default();
-        let settings = SETTINGS.map(read);
+        let settings = settings_of(worktree);
+        let settings_env = env_of(&settings);
         let listed = |list: &str, name: &str| {
             let holds = |one: &Value| {
                 let names = one[list].as_array();
@@ -79,7 +85,7 @@ impl Servers {
             if !approved || listed("disabledMcpjsonServers", name) {
                 continue;
             }
-            match server(name, entry, worktree, env) {
+            match server(name, entry, worktree, env, &settings_env) {
                 Ok(server) => servers.found.push(server),
                 Err(why) => servers.missing.push(left_out(name, &why)),
             }
@@ -109,12 +115,14 @@ fn left_out(name: &str, why: &str) -> String {
     format!("MCP server {name} left out: {why}")
 }
 
-/// The server `name`, declared as `entry`, as the protocol has it.
+/// The server `name`, declared as `entry`, as the protocol has it. It gets the variables `settings_env` too,
+/// as an agent may start its servers without its own environment.
 fn server(
     name: &str,
     entry: &Value,
     worktree: &Path,
     env: &[(String, String)],
+    settings_env: &[(String, String)],
 ) -> Result<Value, String> {
     let pairs = |table: &Value| -> Result<Vec<(String, String)>, String> {
         texts(table)
@@ -147,8 +155,7 @@ fn server(
         .filter_map(Value::as_str)
         .map(|argument| expanded(argument, env))
         .collect::<Result<_, _>>()?;
-    // An agent may start its servers without its own environment.
-    let mut given = settings_env(worktree);
+    let mut given = settings_env.to_vec();
     let own = pairs(&entry["env"])?;
     given.retain(|(name, _)| !own.iter().any(|(known, _)| known == name));
     given.extend(own);
