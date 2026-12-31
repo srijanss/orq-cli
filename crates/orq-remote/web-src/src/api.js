@@ -57,6 +57,7 @@ export const ROUTES = {
     "/api/settings/remote-actions",
     "/api/settings/sessions",
     "/api/settings/agents",
+    "/api/settings/machine-runs",
     "/api/server/restart",
     "/api/server/restart/cancel",
     // Web push.

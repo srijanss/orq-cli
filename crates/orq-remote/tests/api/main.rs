@@ -45,6 +45,7 @@ mod projects_features_archive;
 mod projects_group_run_start;
 mod projects_kept_worktrees;
 mod projects_launch_profiles;
+mod projects_machine_limit_setting;
 mod projects_old_feature_kinds;
 mod projects_project_settings;
 mod projects_project_settings_save;

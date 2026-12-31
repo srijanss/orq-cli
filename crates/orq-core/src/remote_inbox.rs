@@ -933,8 +933,8 @@ pub struct LaunchProfiles {
     pub reviewer: String,
 }
 
-/// The run settings of the config file at `path`, as `{implementer, reviewer, models}`, for the web.
-/// Only the harness, model and effort of each agent leave, and each through the redactor; every
+/// The run settings of the config file at `path`, as `{implementer, reviewer, models, machine_runs}`, for the web.
+/// Only the harness, model and effort of each agent, each through the redactor, and the machine's run limit leave; every
 /// other key (tokens, environment, credential paths, the remote section) is left behind. A missing
 /// file is empty settings; a file that cannot be parsed is an error that does not name the file.
 pub fn public_settings(path: &std::path::Path) -> Result<Value, String> {
@@ -960,9 +960,35 @@ pub fn public_settings(path: &std::path::Path) -> Result<Value, String> {
     let models: Vec<Value> = doc.get("models").and_then(|item| item.as_table_like()).map(|table| table.iter().filter_map(|(name, item)| item.as_table_like().map(|t| json!({"name": crate::redact::redact(name), "harness": field(t, "harness"), "model": field(t, "model"), "effort": field(t, "effort")}))).collect()).unwrap_or_default();
     // Off unless this one setting is a real `true`; `remote_control` never turns it on.
     let remote_actions = doc.get("remote_actions").and_then(|item| item.as_bool()) == Some(true);
+    // The value itself stays out of the problem: nothing says what a person put there by mistake.
+    let (max_active, problem) = match doc.get("runs").map(|runs| runs.as_table_like()) {
+        None => (None, None),
+        Some(None) => (None, Some(RUNS_NOT_A_TABLE)),
+        Some(Some(runs)) => match whole_run_limit(runs.get("max_active")) {
+            Ok(limit) => (limit, None),
+            Err(_) => (None, Some(MAX_ACTIVE_NOT_VALID)),
+        },
+    };
     Ok(
-        json!({"implementer": section("implementer"), "reviewer": section("reviewer"), "models": models, "remote_actions": remote_actions, "version": crate::remote_settings::version_of(&text)}),
+        json!({"implementer": section("implementer"), "reviewer": section("reviewer"), "models": models, "remote_actions": remote_actions, "machine_runs": {"max_active": max_active, "problem": problem}, "version": crate::remote_settings::version_of(&text)}),
     )
+}
+
+/// What Settings says while `[runs]`, or `max_active` in it, holds something no run can start under.
+const RUNS_NOT_A_TABLE: &str =
+    "[runs] in the config file is not a table, so no run starts until it is fixed there by hand";
+const MAX_ACTIVE_NOT_VALID: &str = "max_active in the config file is not a whole number of 1 or more, so no run starts until it is changed";
+
+/// A limit under `[runs]` in the config file: a whole number of at least 1, or `None` when it is absent or
+/// empty. Anything else is an error holding the value as written.
+pub fn whole_run_limit(item: Option<&toml_edit::Item>) -> Result<Option<i64>, String> {
+    let Some(item) = item.filter(|item| item.as_str() != Some("")) else {
+        return Ok(None);
+    };
+    match item.as_integer().filter(|number| *number >= 1) {
+        Some(number) => Ok(Some(number)),
+        None => Err(item.to_string().trim().to_string()),
+    }
 }
 
 /// How the review store knows a project: the id its reports are saved under and its display name.
@@ -1709,6 +1735,86 @@ fn set_agents(
             audit(Outcome::Refused, Some(&failed.to_string()));
             error(failed.status(), &failed.to_string())
         }
+    }
+}
+
+/// POST /api/settings/machine-runs `{max_active, version}`: how many runs may go at once on this machine,
+/// `null` for no limit, while the settings version presented is still current. Audited as
+/// settings.machine_runs.
+fn set_machine_runs(roots: &StorageRoots, body: &[u8]) -> Response {
+    use crate::remote_audit::Outcome;
+    let audit = |outcome, reason: Option<&str>| {
+        server_audit(roots, "settings.machine_runs", outcome, reason)
+    };
+    if !remote_actions_on(roots) {
+        audit(Outcome::Refused, Some("remote actions are off"));
+        return error(404, "not found");
+    }
+    if let Some(refusal) = body_refusal(body, &["max_active", "version"]) {
+        audit(Outcome::Refused, Some("bad request body"));
+        return refusal;
+    }
+    let fields = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+    let (Some(wanted), Some(version)) = (fields.get("max_active"), fields["version"].as_str())
+    else {
+        audit(Outcome::Refused, Some("bad request body"));
+        return error(400, "the request body is not one this action takes");
+    };
+    let max_active = wanted.as_i64().filter(|number| *number >= 1);
+    if max_active.is_none() && !wanted.is_null() {
+        audit(Outcome::Refused, Some("not a whole number of 1 or more"));
+        return error(
+            422,
+            "Runs at once must be a whole number of 1 or more, or empty for no limit",
+        );
+    }
+    let mut not_a_table = false;
+    let written = crate::remote_settings::write_if_version(roots, version, |doc| {
+        // Without a limit to clear there is nothing to write, so no empty table is left behind.
+        if max_active.is_none() && doc.get("runs").is_none() {
+            return;
+        }
+        let runs = doc.entry("runs").or_insert_with(toml_edit::table);
+        match runs.as_table_like_mut() {
+            Some(runs) => write_max_active(runs, max_active),
+            None => not_a_table = true,
+        }
+    });
+    match written {
+        Ok(()) if not_a_table => {
+            audit(Outcome::Refused, Some("[runs] is not a table"));
+            error(422, RUNS_NOT_A_TABLE)
+        }
+        Ok(()) => {
+            audit(Outcome::Allowed, None);
+            match public_settings(&roots.config_file()) {
+                Ok(settings) => reply(200, json!({ "settings": settings })),
+                Err(why) => error(500, &why),
+            }
+        }
+        Err(failed) => {
+            audit(Outcome::Refused, Some(&failed.to_string()));
+            error(failed.status(), &failed.to_string())
+        }
+    }
+}
+
+/// Sets `max_active` in `[runs]`, keeping the comments around it. No limit empties a key that is there,
+/// as removing it would take the comment above it along.
+fn write_max_active(runs: &mut dyn toml_edit::TableLike, max_active: Option<i64>) {
+    let mut wanted = max_active.map_or_else(|| toml_edit::Value::from(""), toml_edit::Value::from);
+    // Changed in place: `insert` would drop the comment above a key that is there.
+    match runs.get_mut("max_active") {
+        Some(item) => {
+            if let Some(old) = item.as_value() {
+                *wanted.decor_mut() = old.decor().clone();
+            }
+            *item = toml_edit::Item::Value(wanted);
+        }
+        None if max_active.is_some() => {
+            runs.insert("max_active", toml_edit::Item::Value(wanted));
+        }
+        None => {}
     }
 }
 
@@ -5134,6 +5240,9 @@ fn route(
     }
     if path == "/api/settings/agents" && request.method == "POST" {
         return set_agents(roots, provider, body);
+    }
+    if path == "/api/settings/machine-runs" && request.method == "POST" {
+        return set_machine_runs(roots, body);
     }
     if let Some(id) = (request.method == "POST")
         .then(|| project_target(path, "settings"))

@@ -62,6 +62,8 @@ Install Tailscale on the machine and the phone, then open the printed address in
 
 Enter the token (it is held in memory only, so reloading asks again). The web lists your projects; open one for its features, runs and logs, or open the Reviews page for each run's summary, risks, files, tests and review rounds. A report that no longer matches the provider's head is marked "stale, may be out of date" and carries no link. Turning remote actions on needs a passkey sign-in.
 
+The **Run settings** card on the Settings page shows how many runs may go at once on this machine, over all projects. With remote actions on you can set it to a whole number of 1 or more, or empty it for no limit. It is saved as `max_active` under `[runs]` in orq's config file and counts from the next start on, without a restart; runs already going are not stopped. A project's own limit and its wait for a review still hold its queue too.
+
 ## 6. How to rotate the token
 
 Write a new token to the same file with mode 600 (section 2), then stop the server with Ctrl-C and start it again. The old token stops working at once, and the page asks for the new one.

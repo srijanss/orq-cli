@@ -837,6 +837,78 @@ function RemoteActionsSwitch({ on, version, token, onChanged }) {
   );
 }
 
+// How many runs may go at once on this machine, over all projects. With remote actions on, Edit takes a whole
+// number of 1 or more, or nothing for no limit, and Save sends it with the version the settings were read at. A
+// value the file holds that is not valid is said, and a valid one can be saved over it.
+function MachineRunLimit({ machine, on, version, token, onChanged }) {
+  const [draft, setDraft] = useState(null);
+  const [sending, setSending] = useState(false);
+  const [note, setNote] = useState("");
+  const [conflict, setConflict] = useState(false);
+  const limit = Number.isInteger(machine.max_active) ? machine.max_active : null;
+  const problem = typeof machine.problem === "string" ? machine.problem : null;
+  const typed = draft === null ? "" : draft.trim();
+  const valid = typed === "" || (/^\d+$/.test(typed) && Number(typed) >= 1 && Number.isSafeInteger(Number(typed)));
+  const clear = () => {
+    setNote("");
+    setConflict(false);
+  };
+  const send = async () => {
+    setSending(true);
+    clear();
+    try {
+      const response = await actionRequest(API_SETTINGS + "/machine-runs", token, { max_active: typed === "" ? null : Number(typed), version });
+      if (response.status === 401) return;
+      if (response.ok) {
+        // Closed here too: saving the number already there keeps the version, so nothing remounts this.
+        setSending(false);
+        setDraft(null);
+        onChanged();
+        return;
+      }
+      setNote(await reasonOf(response, "The change could not be made."));
+      setConflict(response.status === 409);
+    } catch (unreachable) {
+      setNote("The server could not be reached.");
+    }
+    setSending(false);
+  };
+  return (
+    <>
+      <dl className="settings-fields">
+        <div className="settings-row" data-machine-limit>
+          <dt>Runs at once on this machine</dt>
+          <dd className="settings-value">
+            <span>{problem !== null ? "Not valid" : limit === null ? "No limit" : "At most " + limit}</span>
+            {on && typeof version === "string" && draft === null ? (
+              <button type="button" aria-label="Edit runs at once on this machine" data-machine-limit-edit onClick={() => { clear(); setDraft(limit === null ? "" : String(limit)); }}>
+                <Icon name="pencil" size={16} />
+                Edit
+              </button>
+            ) : null}
+          </dd>
+        </div>
+      </dl>
+      {problem !== null ? <p className="settings-block" role="alert">{problem}</p> : null}
+      {draft !== null ? (
+        <div className="settings-block">
+          <label className="field">
+            <span className="field-label">Runs at once, or empty for no limit</span>
+            <input type="text" inputMode="numeric" autoComplete="off" placeholder="For example 3" data-machine-limit-input aria-invalid={valid ? "false" : "true"} value={draft} disabled={sending} onChange={(event) => setDraft(event.target.value)} />
+          </label>
+          {!valid ? <p className="error-text" role="alert" data-machine-limit-invalid>Type a whole number of 1 or more, or leave it empty for no limit.</p> : null}
+          <div className="settings-actions">
+            <button type="button" className="primary-button" data-machine-limit-save disabled={sending || !valid} onClick={send}><Icon name="check" size={16} />Save</button>
+            <button type="button" data-cancel disabled={sending} onClick={() => { clear(); setDraft(null); }}>Cancel</button>
+          </div>
+        </div>
+      ) : null}
+      <p className="settings-hint muted">A project's own limit and its wait for a review still hold its queue too.</p>
+      <SettingsNotes sending={sending} note={note} conflict={conflict} onReload={() => { clear(); onChanged(); }} />
+    </>
+  );
+}
+
 // What an editor starts on: the role's own harness, model and effort when they are offered, else the first.
 function startingChoice(options, agent) {
   const own = options.find((option) => agent && option.harness === agent.harness) || options[0];
@@ -1305,11 +1377,13 @@ const ACTIONS_OFF_AGENT_HINT = <p className="settings-hint muted" data-actions-o
 
 export function SettingsView({ settings, reloads, token, onChanged }) {
   const on = settings.remote_actions === true;
+  const machine = settings.machine_runs ?? null;
   return (
     <>
       <section className="card settings-card">
         <SettingsHead icon="sliders">Run settings</SettingsHead>
         <RemoteActionsSwitch key={String(on) + " " + settings.version} on={on} version={settings.version} token={token} onChanged={onChanged} />
+        {machine !== null && typeof machine === "object" ? <MachineRunLimit key={"runs " + settings.version} machine={machine} on={on} version={settings.version} token={token} onChanged={onChanged} /> : null}
       </section>
       <PushCard key={"push " + reloads} token={token} />
       {settings.server !== null ? <ServerCard server={settings.server} on={on} token={token} onChanged={onChanged} /> : null}

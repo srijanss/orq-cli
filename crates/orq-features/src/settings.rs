@@ -197,17 +197,11 @@ impl Settings {
             item: Option<&Item>,
             refused: impl Fn(&str) -> String,
         ) -> Result<Option<T>, String> {
-            let Some(item) = item.filter(|item| item.as_str() != Some("")) else {
-                return Ok(None);
-            };
-            match item
-                .as_integer()
-                .filter(|number| *number >= 1)
-                .map(T::try_from)
-            {
-                Some(Ok(number)) => Ok(Some(number)),
-                _ => Err(refused(item.to_string().trim())),
-            }
+            // The rule the web's Settings page reads and saves the limit by.
+            orq_core::remote_inbox::whole_run_limit(item)
+                .map_err(|shown| refused(&shown))?
+                .map(|number| T::try_from(number).map_err(|_| refused(&number.to_string())))
+                .transpose()
         }
         let max_active = whole(runs.get("max_active"), |shown| refused("max_active", shown))?;
         let min_free_disk_gb = whole(runs.get("min_free_disk_gb"), |shown| {
