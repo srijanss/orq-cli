@@ -198,7 +198,7 @@ const PLUGINS: &[AgentPlugin] = &[
             // Nothing of the person's is taken over: a setting orq does not know could approve by itself.
             replaced: &[(
                 ".gemini/antigravity-cli/settings.json",
-                r#"{"permissions":{"allow":[],"ask":["write_file(*)","command(*)","mcp(*)","execute_url(*)","read_url(*)"]}}"#,
+                r#"{"permissions":{"allow":[],"ask":["read_file(*)","write_file(*)","command(*)","mcp(*)","execute_url(*)","read_url(*)"]}}"#,
             )],
         }),
         thinking_levels: AGY_EFFORTS,

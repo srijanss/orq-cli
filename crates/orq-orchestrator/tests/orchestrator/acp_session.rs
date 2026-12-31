@@ -806,6 +806,11 @@ fn agy_is_signed_in_but_does_not_get_the_persons_own_rules_servers_hooks_and_plu
     }
     let given: serde_json::Value = serde_json::from_str(&seen("settings")).unwrap();
     assert_eq!(given["permissions"]["allow"], serde_json::json!([]));
+    // A read too, so that orq can refuse a secret before it is read.
+    let asks = given["permissions"]["ask"].as_array().unwrap();
+    for action in ["read_file(*)", "write_file(*)", "command(*)", "mcp(*)"] {
+        assert!(asks.contains(&action.into()), "{action}: {given}");
+    }
     assert_eq!(given["mode"], serde_json::Value::Null);
     // It looks for its sign-in in its files only in an SSH session.
     assert!(!seen("connection").trim().is_empty());
