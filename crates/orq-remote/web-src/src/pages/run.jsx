@@ -10,7 +10,7 @@ import { RUN_ID, featureHref } from "../lib/paths.js";
 import { ACCEPTABLE, DELIVERED, endingReasonOf, isOrchestration } from "../lib/runs.js";
 import { epochTime, spanText, validTime } from "../lib/time.js";
 import { CleanupCard } from "../components/cleanup-card.jsx";
-import { DeliveryReview, NOTE_LIMIT, Usage, offersSendBack } from "../components/delivery-review.jsx";
+import { DeliveryReview, NOTE_LIMIT, ReviewedBy, Usage, offersSendBack } from "../components/delivery-review.jsx";
 import { DirtyCheckout } from "../components/dirty-checkout.jsx";
 import { FeatureLink } from "../components/feature-state.jsx";
 import { RunLogs } from "../components/logs.jsx";
@@ -146,6 +146,7 @@ function TasksForYou({ run, control, projectId, note, onNote }) {
             </li>
           ))}
         </ul>
+        {advice?.status === "advised" ? <ReviewedBy title="Advice" by={advice.given_by} /> : null}
         {advice === null ? null : <Usage usage={advice.usage} label="Advice tokens" />}
       </div>
     </div>
@@ -259,6 +260,7 @@ function Advice({ run, control, projectId }) {
           <ul className="investigate-drafts"><SuggestedDraft draft={draft} runId={run.run_id} control={control} projectId={projectId} /></ul>
         </>
       ) : null}
+      <ReviewedBy title="Advice" by={advice.given_by} />
       <Usage usage={advice.usage} label="Advice tokens" />
     </section>
   );

@@ -4878,7 +4878,8 @@ const DELIVERY_REVIEW_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// The delivery review of the run's final diff by the run's reviewer, stored with the run; `None` when the
 /// project had the stage off when the run started, by the settings the run wrote then, or when those
-/// cannot be read, the ones it was started with. `implementer` is asked for the second look.
+/// cannot be read, the ones it was started with. `implementer`, or who stands in for it, is asked for the
+/// second look.
 fn delivery_review(
     store: &RunStore,
     record: &RunRecord,
@@ -4910,11 +4911,16 @@ fn delivery_review(
         agent,
     };
     let reviewer = |model| named(model, delivery_reviewer(store, record, model));
-    let second = delivery_agent(record, "second agent", implementer)
+    let judge = orq_features::agent_for_advice(
+        implementer,
+        || project_implementer(options.project),
+        Some(&options.reviewer),
+    );
+    let second = delivery_agent(record, "second agent", &judge)
         .map(|agent| Box::new(agent) as Box<dyn orq_orchestrator::DeliveryReviewer>);
     let mut agents = orq_orchestrator::DeliveryAgents::new(
         reviewer(&options.reviewer),
-        named(implementer, second),
+        named(&judge, second),
         options.backup_reviewer.as_ref().map(reviewer),
     );
     orq_orchestrator::run_delivery_review(store, &record.run_id, &request, &mut agents).map(Some)
@@ -5043,30 +5049,58 @@ fn project_has(
     }
 }
 
+/// The implementer a run of the project gets when it names none, as set now; `None` when that cannot be read.
+fn project_implementer(project: &orq_git::Project) -> Option<ResolvedModel> {
+    let resolved = || {
+        if let Some(own) = crate::project_agents(project)?.implementer {
+            return Ok(own);
+        }
+        let (profiles, reviewers) = crate::load_model_config(&project.root)?;
+        let role = orq_features::AgentRole::Implementer;
+        orq_features::role_fallback(&profiles, &reviewers, role)
+            .map(|(model, _)| model)
+            .map_err(|err| err.to_string())
+    };
+    resolved()
+        .map_err(|err: String| eprintln!("orq: cannot tell the project's implementer: {err}"))
+        .ok()
+}
+
+/// The project of `checkout`, as its main checkout has it, not the copy a worktree may have.
+fn main_project(checkout: &Path) -> Option<orq_git::Project> {
+    let project = orq_git::resolve_project(checkout).ok()?;
+    let main =
+        orq_git::main_checkout_root(&project).and_then(|root| orq_git::resolve_project(&root).ok());
+    Some(main.unwrap_or(project))
+}
+
 /// Whether an `orq serve` on this machine shows the project `project_id`: it looks at its held stops.
 fn server_shows(project_id: &str) -> bool {
     let roots = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok());
     roots.is_ok_and(|roots| crate::remote_serve::server_shows(&roots, project_id))
 }
 
-/// Looks into stopped runs, and the messages finished runs left, for `orq serve`: a read-only session of each run's own implementer.
+/// Looks into stopped runs, and the messages finished runs left, for `orq serve`: a read-only session of each
+/// run's own implementer, or of who stands in for it.
 pub(crate) struct ImplementerAdviser {
     pub(crate) store: RunStore,
+    /// Who was asked last.
+    pub(crate) asked: Option<ResolvedModel>,
 }
 
 impl orq_orchestrator::Adviser for ImplementerAdviser {
+    fn answered_by(&self) -> Option<serde_json::Value> {
+        let asked = self.asked.as_ref()?;
+        Some(serde_json::json!({"harness": asked.harness, "model": asked.model}))
+    }
+
     fn brief(
         &mut self,
         record: &RunRecord,
         checkout: &Path,
     ) -> Option<orq_orchestrator::AdviceBrief> {
-        // The project's own ledger, as the run read it, not the copy a worktree may have.
-        let project = orq_git::resolve_project(checkout).ok();
-        let main = project.as_ref().and_then(orq_git::main_checkout_root);
-        let project = main
-            .and_then(|root| orq_git::resolve_project(&root).ok())
-            .or(project);
-        let ledger = project.map(|project| orq_features::ledger_path(&project));
+        // The project's own ledger, as the run read it.
+        let ledger = main_project(checkout).map(|project| orq_features::ledger_path(&project));
         let members = orq_orchestrator::run_members(&self.store, &record.run_id)
             .unwrap_or_else(|_| vec![record.feature_id.clone()]);
         let (mut specs, mut others) = (Vec::new(), Vec::new());
@@ -5099,17 +5133,22 @@ impl orq_orchestrator::Adviser for ImplementerAdviser {
         prompt: &str,
         stop: &dyn Fn() -> bool,
     ) -> Result<orq_orchestrator::ReviewerAnswer, String> {
-        let implementer = record
-            .profiles
-            .get("implementer")
-            .ok_or("the run names no implementer")?;
-        let model = ResolvedModel {
-            harness: implementer.harness.clone(),
-            model: implementer.model.clone(),
-            thinking: implementer.thinking.clone(),
+        self.asked = None;
+        let recorded = |role: &str| {
+            record.profiles.get(role).map(|p| ResolvedModel {
+                harness: p.harness.clone(),
+                model: p.model.clone(),
+                thinking: p.thinking.clone(),
+            })
         };
+        let model = orq_features::agent_for_advice(
+            &recorded("implementer").ok_or("the run names no implementer")?,
+            || main_project(checkout).and_then(|project| project_implementer(&project)),
+            recorded("reviewer").as_ref(),
+        );
         let mut agent = delivery_agent(record, "adviser", &model)?;
         agent.cwd = checkout.to_path_buf();
+        self.asked = Some(model);
         agent.advise(prompt, stop)
     }
 }

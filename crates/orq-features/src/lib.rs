@@ -428,6 +428,7 @@ mod launch_request;
 pub use launch_request::LaunchRequest;
 mod run_models;
 pub use run_models::{
-    default_role_profiles, resolve_project_run_models, resolve_run_models, role_fallback,
-    FallbackSource, ProjectAgents, ResolvedModel, ResolvedModels, RunModelsError, RunSelection,
+    agent_for_advice, default_role_profiles, resolve_project_run_models, resolve_run_models,
+    role_fallback, FallbackSource, ProjectAgents, ResolvedModel, ResolvedModels, RunModelsError,
+    RunSelection,
 };

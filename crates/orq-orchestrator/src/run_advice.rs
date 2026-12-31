@@ -130,8 +130,7 @@ pub trait Adviser {
     /// `None` for a run that gets no advice after all, as an investigate run.
     fn brief(&mut self, record: &RunRecord, checkout: &Path) -> Option<AdviceBrief>;
 
-    /// The answer of one read-only session of the run's implementer, ended early once `stop` says so;
-    /// or why there is none.
+    /// The answer of one read-only session, ended early once `stop` says so; or why there is none.
     fn advise(
         &mut self,
         record: &RunRecord,
@@ -139,6 +138,11 @@ pub trait Adviser {
         prompt: &str,
         stop: &dyn Fn() -> bool,
     ) -> Result<ReviewerAnswer, String>;
+
+    /// Who gave the last answer, as it is stored with the advice, when that is known.
+    fn answered_by(&self) -> Option<Value> {
+        None
+    }
 }
 
 /// Asks for advice on how `run_id` ended, if that ending gets any: whether it was asked. `repo` is where
@@ -509,6 +513,9 @@ fn look_into(
         Err(_) if stopping() || over.get() => return Ok(Looked::Ended),
         Err(reason) => return none(advice, &reason),
     };
+    if let Some(by) = adviser.answered_by() {
+        advice["given_by"] = by;
+    }
     if let Some(usage) = answer.usage.and_then(TokenUsage::stored) {
         advice["usage"] = usage;
     }

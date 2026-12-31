@@ -574,6 +574,7 @@ impl AdviceRounds {
         let store = orq_orchestrator::RunStore::new(state);
         let mut adviser = crate::pipeline::ImplementerAdviser {
             store: orq_orchestrator::RunStore::new(state),
+            asked: None,
         };
         let thread = std::thread::spawn(move || {
             let stopping = || !matches!(stopped.try_recv(), Err(TryRecvError::Empty));

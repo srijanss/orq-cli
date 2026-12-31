@@ -182,6 +182,25 @@ fn built_in((harness, model): (&str, &str)) -> ResolvedModel {
     }
 }
 
+/// Who gives a run its advice and its second look: the run's `implementer`, else the `project`'s own, else the
+/// run's `reviewer`, the first that orq can run read-only. When none can, the implementer: its refusal says why.
+pub fn agent_for_advice(
+    implementer: &ResolvedModel,
+    project: impl FnOnce() -> Option<ResolvedModel>,
+    reviewer: Option<&ResolvedModel>,
+) -> ResolvedModel {
+    let can = |agent: &ResolvedModel| {
+        orq_core::project_settings::READ_ONLY_HARNESSES.contains(&agent.harness.as_str())
+    };
+    if can(implementer) {
+        return implementer.clone();
+    }
+    project()
+        .filter(can)
+        .or_else(|| reviewer.cloned().filter(can))
+        .unwrap_or_else(|| implementer.clone())
+}
+
 /// Resolve both roles for a run of a project with no agents of its own.
 pub fn resolve_run_models(
     profiles: &ModelProfiles,

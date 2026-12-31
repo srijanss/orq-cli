@@ -471,6 +471,39 @@ fn a_project_s_own_agents_come_after_the_flags_and_before_every_configured_sourc
 }
 
 #[test]
+fn advice_and_the_second_look_come_from_the_first_agent_of_the_run_that_can_give_them() {
+    let agent = |name: &str| ResolvedModel {
+        harness: name.split(' ').next().unwrap().into(),
+        model: name.into(),
+        thinking: None,
+    };
+    let (claude, pi, agy) = (Some("claude project"), Some("pi reviewer"), "agy run");
+    // The run's implementer, the project's own, the run's reviewer, and who is asked.
+    let cases = [
+        ("claude run", Some("pi project"), pi, "claude run"),
+        ("pi run", claude, pi, "pi run"),
+        (agy, claude, pi, "claude project"),
+        (agy, Some("agy project"), pi, "pi reviewer"),
+        (agy, None, pi, "pi reviewer"),
+        // Nobody can: the implementer, whose refusal is the reason shown.
+        (agy, Some("agy project"), Some("agy reviewer"), agy),
+        (agy, None, None, agy),
+    ];
+    for (implementer, project, reviewer, asked) in cases {
+        let given = orq_features::agent_for_advice(
+            &agent(implementer),
+            || project.map(agent),
+            reviewer.map(agent).as_ref(),
+        );
+        assert_eq!(
+            given,
+            agent(asked),
+            "{implementer}, {project:?}, {reviewer:?}"
+        );
+    }
+}
+
+#[test]
 fn a_role_s_fallback_is_what_a_run_without_a_project_choice_uses_and_names_where_it_comes_from() {
     use orq_features::{role_fallback, AgentRole, FallbackSource};
     let fallback = |text: &str, tag: &str, reviewers: &TddReviewerConfig, role| {

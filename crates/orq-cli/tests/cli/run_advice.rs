@@ -75,6 +75,12 @@ fn a_failed_run_ends_without_its_advice_and_orq_serve_gives_it() {
 
     let given = advice().unwrap();
     assert_eq!(given["recommendation"], "resume as it is", "{given}");
+    let implementer = &store.load(&run_id).unwrap().profiles["implementer"];
+    assert_eq!(
+        given["given_by"],
+        json!({"harness": "claude", "model": implementer.model}),
+        "{given}"
+    );
     let seen = |name: &str| std::fs::read_to_string(w.base.join("bin").join(name)).unwrap();
     let worktree = std::fs::canonicalize(store.load(&run_id).unwrap().worktree).unwrap();
     assert_eq!(seen("advised-in").trim(), worktree.to_str().unwrap());

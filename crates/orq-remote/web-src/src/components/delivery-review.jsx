@@ -224,8 +224,8 @@ function worthFixing(review) {
   return count === 0 ? "none to fix now" : count + " to fix now";
 }
 
-// Who did the review or its second look and, when that was the project's backup reviewer, why.
-function ReviewedBy({ title, by }) {
+// Who did the review, its second look or a run's advice and, when that was the project's backup reviewer, why.
+export function ReviewedBy({ title, by }) {
   if (by === null || typeof by !== "object" || typeof by.harness !== "string" || typeof by.model !== "string") return null;
   const backup = by.backup === true;
   const why = backup ? ", the backup reviewer" + (typeof by.why === "string" ? ", because " + by.why : "") : "";
