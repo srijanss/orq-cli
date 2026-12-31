@@ -40,6 +40,8 @@ impl Part {
 
 const SUBSTITUTION: &str =
     "it uses a variable or the output of another command: run that command first and write its result out";
+/// The shell joins the lines before it reads them, so a `$` at the end of one can expand the next.
+const JOINED_LINES: &str = "it goes on after a backslash at a line's end: write it on one line";
 const TO_A_FILE: &str =
     "it writes to a file or reads one through a redirection: write files with an edit, and name a file to read";
 
@@ -118,7 +120,7 @@ impl Reader<'_> {
                 }
                 '"' => self.double_quoted()?,
                 '\\' => match self.rest.next() {
-                    Some('\n') => {}
+                    Some('\n') => return Err(JOINED_LINES.to_string()),
                     Some(c) => {
                         self.begin('\\');
                         self.word.raw.push(c);
@@ -182,7 +184,7 @@ impl Reader<'_> {
                     let c = self.rest.next().ok_or("a quote in it is not closed")?;
                     self.word.raw.push(c);
                     match c {
-                        '\n' => {}
+                        '\n' => return Err(JOINED_LINES.to_string()),
                         '"' | '\\' | '$' | '`' => self.word.text.push(c),
                         c => self.word.text.extend(['\\', c]),
                     }

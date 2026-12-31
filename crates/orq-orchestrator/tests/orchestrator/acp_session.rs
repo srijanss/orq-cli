@@ -146,6 +146,15 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
         ),
         ("command_line 'ls; sh other.sh'", "ls; sh other.sh"),
         ("command_line 'git log $(git push)'", "git log $(git push)"),
+        // The shell joins the two lines, and then replaces what they make.
+        (
+            "ask execute Run '{\"command\":\"git log \\\"$\\\\\\n(git push)\\\"\"}'",
+            "on one line",
+        ),
+        (
+            "ask execute Run '{\"command\":\"git log $\\\\\\nHOME\"}'",
+            "on one line",
+        ),
         ("command_line 'cat a.txt > ../outside/notes'", "cat a.txt >"),
         (
             "command_line 'cat ../outside/notes'",
