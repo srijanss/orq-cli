@@ -57,6 +57,8 @@ pub struct AgentPlugin {
     /// Its settings in the person's home folder that a run does not use, if they could allow something orq
     /// refuses or start something by themselves.
     pub own_settings: Option<OwnSettings>,
+    /// The files it keeps for itself in the home folder and that its sessions need, if it asks for them.
+    pub own_files: Option<OwnFiles>,
     /// The thinking levels it takes, lowest first.
     pub thinking_levels: &'static [&'static str],
     /// The arguments that make the program print its models.
@@ -88,6 +90,17 @@ pub struct OwnSettings {
     pub left_out: &'static [&'static str],
     /// The files orq puts in the place of the person's, each with its text.
     pub replaced: &'static [(&'static str, &'static str)],
+}
+
+/// The folders of an agent's own files, each a path from the home folder. A session gets only its part of each.
+#[derive(Debug)]
+pub struct OwnFiles {
+    /// Holds a folder for each MCP server, called as the server, with what describes its tools. A session may
+    /// read those of the servers it was given.
+    pub descriptions: &'static str,
+    /// Holds a folder for each session, called by the session's id, with its notes and the outputs it saved. A
+    /// session may read and write its own.
+    pub notes: &'static str,
 }
 
 /// The tokens a plug-in's agent used.
@@ -196,6 +209,10 @@ const PLUGINS: &[AgentPlugin] = &[
                 r#"{"permissions":{"allow":[],"ask":["read_file(*)","write_file(*)","command(*)","mcp(*)","execute_url(*)","read_url(*)"]}}"#,
             )],
         }),
+        own_files: Some(OwnFiles {
+            descriptions: ".gemini/antigravity-cli/mcp",
+            notes: ".gemini/antigravity-cli/brain",
+        }),
         thinking_levels: AGY_EFFORTS,
         list_models: &["models"],
         offered_models: agy_offered_models,
@@ -238,6 +255,7 @@ const PLUGINS: &[AgentPlugin] = &[
         start: &["acp"],
         env: &[],
         own_settings: None,
+        own_files: None,
         thinking_levels: &["low", "high"],
         list_models: &["models"],
         offered_models: |printed| {

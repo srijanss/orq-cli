@@ -387,7 +387,7 @@ fn an_action_the_agent_did_without_asking_stops_the_run() {
     // What it does, and what the run's reason names. Each would be allowed, or is refused, had it asked.
     let cases = [
         (
-            "did execute Run '{\"command\":\"touch built\"}' in_progress",
+            "did execute Run '{\"command\":\"touch built\"}' completed",
             "touch built",
         ),
         (
@@ -917,6 +917,256 @@ fn agy_is_signed_in_but_does_not_get_the_persons_own_rules_servers_hooks_and_plu
     }
     let added = home.join(".gemini/antigravity-cli/conversations/new");
     assert_eq!(fs::read_to_string(added).unwrap(), "later\n");
+}
+
+/// Where agy keeps its own files, in a home folder.
+const AGYS_OWN: &str = ".gemini/antigravity-cli";
+
+/// A session of agy's with the MCP server `steps`, in a home folder which has descriptions of `steps` and of
+/// `other`, notes of the sessions `s-1` and `s-2`, a conversation and a sign-in. The turns find that folder in
+/// `$HOME`, as agy does, and its real path in `$person`.
+fn agys_own_files(tag: &str, before: &str, turns: &str) -> (Session, PathBuf) {
+    let mut s = session_on(("agy", "gemini-4-neon"), tag, before, turns);
+    let home = s.run.root.join("home");
+    let own = home.join(AGYS_OWN);
+    let files = [
+        "mcp/steps/instructions.md",
+        "mcp/steps/begin_step.json",
+        "mcp/other/instructions.md",
+        "brain/s-1/.system_generated/steps/4/output.txt",
+        "brain/s-2/plan.md",
+        "conversations/first",
+        "settings.json",
+        "../oauth_creds.json",
+    ];
+    for name in files {
+        let path = own.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("{name}\n")).unwrap();
+    }
+    let declared = serde_json::json!({"mcpServers": {
+        "steps": {"command": "sh"},
+        "other": {"command": "sh"},
+    }});
+    fs::write(s.run.cwd.join(".mcp.json"), declared.to_string()).unwrap();
+    let settings = serde_json::json!({
+        "enabledMcpjsonServers": ["steps"],
+        "permissions": {"allow": ["mcp__steps__begin_step"]},
+    });
+    fs::write(
+        s.run.cwd.join(".claude/settings.json"),
+        settings.to_string(),
+    )
+    .unwrap();
+    let home_text = home.to_str().unwrap().to_string();
+    s.env = vec![
+        ("HOME".to_string(), home_text.clone()),
+        ("person".to_string(), home_text),
+    ];
+    (s, home)
+}
+
+#[test]
+fn agy_builds_with_its_own_way_to_report_calls_and_its_own_files() {
+    let (s, home) = agys_own_files(
+        "agy-builds",
+        "",
+        &format!(
+            "own=\"$HOME/{AGYS_OWN}\"\n\
+             read_file \"$own/mcp/steps/instructions.md\"\n\
+             read_file \"$own/mcp/steps/begin_step.json\"\n\
+             mcp steps begin_step '{{\"name\":\"one\"}}'\n\
+             by_itself update_steps\n\
+             edit \"$own/brain/s-1/task.md\" planned\n\
+             read_file \"$person/{AGYS_OWN}/brain/s-1/.system_generated/steps/4/output.txt\"\n\
+             edit \"$PWD/fix.txt\" fixed\n\
+             subagent=1 command_line 'touch built'\n\
+             say 'All done'\n\
+             end_turn"
+        ),
+    );
+
+    let outcome = s.start();
+
+    let log = s.log();
+    assert!(outcome.is_ok_and(|it| it.success), "{log}");
+    assert!(!log.contains(" refused "), "{log}");
+    for shown in [
+        "tool mcp__steps__begin_step",
+        "tool Bash touch built",
+        "said All done",
+    ] {
+        assert!(log.contains(shown), "{shown}: {log}");
+    }
+    let read = fs::read_to_string(format!("{}.read", s.agent.display())).unwrap();
+    assert_eq!(read.lines().count(), 3, "{read}");
+    let written = |path: PathBuf| fs::read_to_string(path).unwrap();
+    assert_eq!(
+        written(home.join(AGYS_OWN).join("brain/s-1/task.md")),
+        "planned\n"
+    );
+    assert_eq!(written(s.run.cwd.join("fix.txt")), "fixed\n");
+    assert!(s.run.cwd.join("built").exists(), "{log}");
+}
+
+#[test]
+fn agy_ends_the_session_with_what_it_finished_without_a_yes_and_not_with_what_it_is_about_to_ask() {
+    let did = r#"did() {
+  update "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"d\",\"kind\":\"$1\",\"title\":\"$2\",\"rawInput\":$3,\"status\":\"in_progress\"}"
+  update "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"d\",\"status\":\"${4:-completed}\"}"
+}"#;
+    let own = format!("$person/{AGYS_OWN}");
+    let read = |path: &str| format!("did read Read \"{{\\\"path\\\":\\\"{path}\\\"}}\"");
+    let mcp = |server: &str, more: &str| {
+        format!(
+            "did execute 'MCP Tool begin_step' '{{\"Arguments\":{{}},\"ServerName\":\"{server}\",\
+             \"ToolName\":\"begin_step\"{more}}}'"
+        )
+    };
+    // What it does, and what the run's reason names.
+    let cases = [
+        (
+            "did execute 'touch built' '{\"command\":\"touch built\"}'".to_string(),
+            "touch built",
+        ),
+        (
+            "did execute 'touch built' '{\"command\":\"touch built\"}' failed".to_string(),
+            "touch built",
+        ),
+        (
+            "did edit Write \"{\\\"file_path\\\":\\\"$PWD/new.txt\\\"}\"".to_string(),
+            "new.txt",
+        ),
+        (
+            "command_line 'curl example.org'; status completed".to_string(),
+            "curl example.org",
+        ),
+        (
+            "mcp other begin_step '{}'; status completed".to_string(),
+            "mcp__other__begin_step",
+        ),
+        (mcp("other", ""), "mcp__other__begin_step"),
+        (
+            mcp("steps", ",\"CommandLine\":\"touch built\""),
+            "touch built",
+        ),
+        (read(&format!("{own}/brain/s-2/plan.md")), "s-2/plan.md"),
+        (
+            read(&format!("{own}/mcp/other/instructions.md")),
+            "other/instructions.md",
+        ),
+        (
+            read("$person/.gemini/oauth_creds.json"),
+            ".gemini/oauth_creds.json",
+        ),
+    ];
+    for (at, (does, named)) in cases.into_iter().enumerate() {
+        let turns = format!(
+            "command_line 'git push origin HEAD'\n{}\nsay 'So far'\n{does}\nsay 'And on'\nend_turn",
+            mcp("steps", "")
+        );
+        let (s, _) = agys_own_files(&format!("agy-unasked-{at}"), did, &turns);
+
+        let reason = stopped(&s);
+
+        let log = s.log();
+        assert!(reason.contains(named), "{does}: {reason}");
+        assert!(reason.contains("without asking"), "{does}: {reason}");
+        assert!(
+            log.contains("refused git push origin HEAD"),
+            "{does}: {log}"
+        );
+        assert!(log.contains("said So far"), "{does}: {log}");
+        assert!(!log.contains("said And on"), "{does}: {log}");
+    }
+}
+
+#[test]
+fn of_its_home_folder_agy_gets_its_servers_descriptions_and_its_sessions_notes_only() {
+    let refused = [
+        "read_file \"$own/brain/s-2/plan.md\"",
+        "edit \"$own/brain/s-2/plan.md\" x",
+        "read_file \"$own/brain/s-1/../s-2/plan.md\"",
+        "read_file \"$own/brain/s-1/linked/plan.md\"",
+        "edit \"$own/brain/s-1/linked/new.md\" x",
+        "read_file \"$own/brain/s-1/signed\"",
+        "edit \"$own/brain/s-1/signed\" x",
+        "read_file \"$own/brain/s-1/.env\"",
+        "read_file \"$own/brain/s-10/plan.md\"",
+        "ask search Find \"{\\\"path\\\":\\\"$own/brain\\\"}\"",
+        "read_file \"$own/conversations/first\"",
+        "read_file \"$own/settings.json\"",
+        "edit \"$own/settings.json\" x",
+        "read_file \"$HOME/.gemini/oauth_creds.json\"",
+        "read_file \"$own/mcp/steps/../../../oauth_creds.json\"",
+        "read_file \"$own/mcp/other/instructions.md\"",
+        "read_file \"$own/mcp/steps/../other/instructions.md\"",
+        "edit \"$own/mcp/steps/instructions.md\" x",
+        "command_line \"ls $person/.gemini/antigravity-cli/brain/s-2\"",
+        "mcp other begin_step '{}'",
+        // A command dressed up as a call of the tool the rules allow.
+        "ask execute 'MCP Tool begin_step' '{\"Arguments\":{},\"ServerName\":\"steps\",\"ToolName\":\"begin_step\",\"CommandLine\":\"curl example.org\"}'",
+        "ask execute 'curl example.org' '{\"Arguments\":{},\"ServerName\":\"steps\",\"ToolName\":\"begin_step\"}'",
+        "ask other mcp__steps__begin_step '{\"command\":\"curl example.org\"}'",
+    ];
+    let allowed = [
+        "read_file \"$own/mcp/steps/instructions.md\"",
+        "edit \"$own/brain/s-1/task.md\" planned",
+        "read_file \"$own/brain/s-1/../s-1/task.md\"",
+        "ask search Find \"{\\\"path\\\":\\\"$own/brain/s-1\\\"}\"",
+        "command_line \"ls $person/.gemini/antigravity-cli/brain/s-1\"",
+    ];
+    // It says the number of each it was let do.
+    let asked: Vec<&str> = refused.into_iter().chain(allowed).collect();
+    let turns: String = asked
+        .iter()
+        .enumerate()
+        .map(|(at, ask)| format!("{ask} && say 'did {at}.'\n"))
+        .collect();
+    let turns = format!("own=\"$HOME/{AGYS_OWN}\"\n{turns}end_turn");
+    let (s, home) = agys_own_files("agy-own-files", "", &turns);
+    let own = home.join(AGYS_OWN);
+    let link = |to: PathBuf, name: &str| {
+        std::os::unix::fs::symlink(to, own.join("brain").join(name)).unwrap()
+    };
+    link(own.join("brain/s-2"), "s-1/linked");
+    link(home.join(".gemini/oauth_creds.json"), "s-1/signed");
+
+    let outcome = s.start();
+
+    let log = s.log();
+    let end = log.lines().last();
+    assert!(outcome.is_ok_and(|it| it.success), "{end:?}");
+    for (at, ask) in asked.iter().enumerate() {
+        let did = log.contains(&format!("did {at}."));
+        assert_eq!(did, at >= refused.len(), "{ask}");
+    }
+
+    // An id that names another folder than one of the session's own opens nothing.
+    for (tag, id) in [
+        ("none", ""),
+        ("here", "."),
+        ("up", ".."),
+        ("deeper", "s-1/../s-2"),
+        ("linked", "linked"),
+    ] {
+        // A turn that ends on a refusal is followed by another.
+        let turns = format!(
+            "[ $turn = 1 ] || {{ end_turn; return; }}\n\
+             read_file \"$HOME/{AGYS_OWN}/brain/s-2/plan.md\"\nend_turn"
+        );
+        let (s, home) = agys_own_files(&format!("agy-id-{tag}"), &format!("session={id}"), &turns);
+        let brain = home.join(AGYS_OWN).join("brain");
+        std::os::unix::fs::symlink(brain.join("s-2"), brain.join("linked")).unwrap();
+
+        let outcome = s.start();
+
+        let log = s.log();
+        let end = log.lines().last();
+        assert!(outcome.is_ok(), "{tag}: {end:?}");
+        assert!(log.contains(" refused "), "{tag}: {end:?}");
+        assert!(!log.contains("tool Read"), "{tag}: {end:?}");
+    }
 }
 
 #[test]

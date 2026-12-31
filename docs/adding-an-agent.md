@@ -34,6 +34,7 @@ Then make the stand-in in the tests refuse and ignore what the real program does
 | `start` | The arguments that make it speak ACP on its stdin and stdout. `{model}` and `{thinking}` stand for the run's choice. Leave them out when the agent takes them in the session; orq sets them there. Write an option and its level as one argument, `--thinking={thinking}`: orq leaves that argument out when no level was chosen. Never an option that makes the agent approve by itself. | `--no-server acp`. Without `--no-server` it could use a server that already runs, with settings orq does not know. It refuses that flag after `acp`, and ignores a model or a level given at the start, so orq sets both in the session. |
 | `env` | Variables its sessions get beyond those every session has. | `SSH_CONNECTION`, as it reads its sign-in without a keyring only in an SSH session. |
 | `own_settings` | Its settings in the person's home folder that could allow something orq refuses, or start something by themselves. See below. | Its permission rules, MCP servers, hooks and plug-ins under `.gemini`. |
+| `own_files` | Two folders in the home folder that hold the agent's own files, if it asks before it uses them: one with a folder for each MCP server that describes its tools, one with a folder for each session's notes. A session may read the descriptions of the servers it was given, and read and write its own notes. | `mcp` and `brain` in `.gemini/antigravity-cli` |
 | `thinking_levels` | The levels it takes, lowest first, as the agent itself names them. | `low`, `medium`, `high` |
 | `list_models` | The arguments that make it print its models. | `models` |
 | `offered_models` | Which of the printed models orq offers. | Google's own that take all three levels, each once and without the level in its name. It also prints Claude models. |
@@ -71,12 +72,14 @@ refuses the agent's edits to the files there that set rules, servers or hooks.
 - It gives the session the MCP servers of `.mcp.json` that the project's settings approve. A server the agent cannot
   connect to is left out, and the log says so.
 - It answers each permission request from the rules of the run's Claude settings: allowed and refused commands, and
-  edits only inside the worktree. It then asks the project's `PreToolUse` hooks, the TDD edit guard among them.
+  edits only inside the worktree and in the session's notes that `own_files` names. It then asks the project's `PreToolUse` hooks, the TDD edit guard among them.
   Other hooks, `PostToolUse` for example, are not run. What no rule allows is refused, and orq only ever allows or
   refuses once.
 - When a turn ends because of a refusal, it tells the agent what was refused and to go on. After three such turns in
   a row without progress, the run stops.
-- When the agent runs a command or changes a file without asking, the session ends and the run stops.
+- When the agent reports an action as completed that the rules do not allow without a question, and it did not ask or
+  orq refused it, the session ends and the run stops. So does a command that ran and failed without a question. An
+  action reported as in progress may still be asked for.
 
 An allowed command can do what the project's scripts can do. There is no lock around the agent.
 

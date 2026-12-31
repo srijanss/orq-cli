@@ -201,6 +201,9 @@ fn run_session(
             match AgentHome::make(folder, &home, own) {
                 Ok(made) => {
                     command.env("HOME", made.path());
+                    if let Some(held_at) = &mut held_at {
+                        held_at.home = made.path().to_path_buf();
+                    }
                     agent_home = Some(made);
                 }
                 Err(error) => prepared = Err(error),

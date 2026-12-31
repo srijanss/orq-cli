@@ -5,6 +5,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use orq_agents::OwnFiles;
 use serde_json::{json, Map, Value};
 
 use crate::acp_commands::{parts, Word};
@@ -161,8 +162,8 @@ pub(crate) fn action_of(call: &Value, cwd: &Path) -> Action {
     let none = Map::new();
     let input = call["rawInput"].as_object().unwrap_or(&none);
     let changes = matches!(kind, "edit" | "delete" | "move");
-    if !changes && kind != "execute" {
-        if let Some(action) = mcp_call(title, input) {
+    if !changes {
+        if let Some(action) = mcp_call(title, kind, input) {
             return action;
         }
     }
@@ -293,22 +294,33 @@ fn changed_files(call: &Value, input: &Map<String, Value>, cwd: &Path) -> Vec<Ch
     files
 }
 
-/// The call of an MCP tool: by the title `mcp__server__tool` or `tool (server MCP Server)`, or by its input.
-fn mcp_call(title: &str, input: &Map<String, Value>) -> Option<Action> {
+/// The call of an MCP tool: by the title `mcp__server__tool` or `tool (server MCP Server)`, or by its input. One
+/// that names a command is none, whatever else it says.
+fn mcp_call(title: &str, kind: &str, input: &Map<String, Value>) -> Option<Action> {
+    let runs = |key: &String| COMMAND_KEYS.contains(&plain_key(key).as_str());
+    if input.keys().any(runs) {
+        return None;
+    }
     let titled = title
         .strip_prefix("mcp__")
         .and_then(|name| name.split_once("__"))
         .or_else(|| {
             let (tool, server) = title.strip_suffix(" MCP Server)")?.split_once(" (")?;
             Some((server, tool))
-        });
+        })
+        .map(|(server, tool)| (server, tool, input));
     let named = || {
         let server = text_of(input, &["server", "servername", "mcpserver"])?;
         let tool = text_of(input, &["tool", "toolname"])?;
-        let runs = |key: &String| COMMAND_KEYS.contains(&plain_key(key).as_str());
-        (!input.keys().any(runs)).then_some((server, tool))
+        let arguments = input.iter().find(|(key, _)| plain_key(key) == "arguments");
+        let arguments = arguments.and_then(|(_, value)| value.as_object());
+        Some((server, tool, arguments.unwrap_or(input)))
     };
-    let (server, tool) = titled.or_else(named)?;
+    let (server, tool, input) = match kind {
+        // The title of anything else that is executed can be the command itself.
+        "execute" => named().filter(|(_, tool, _)| title == format!("MCP Tool {tool}"))?,
+        _ => titled.or_else(named)?,
+    };
     let plain = |name: &str| {
         !name.is_empty()
             && name
@@ -426,6 +438,13 @@ fn real_path(path: &Path) -> Option<PathBuf> {
     Some(real)
 }
 
+/// `path` as seen from the one of `folders` it is in. All are real paths.
+fn within<'a>(folders: &[PathBuf], path: &'a Path) -> Option<&'a Path> {
+    folders
+        .iter()
+        .find_map(|folder| path.strip_prefix(folder).ok())
+}
+
 /// Whether the path `names` is what `pattern` names, or is in a folder it names. `**` is any folders.
 fn path_fits(pattern: &[&str], names: &[&str]) -> bool {
     match (pattern.split_first(), names.split_first()) {
@@ -499,6 +518,9 @@ const NOT_ALLOWED: &str = "no rule of this run allows it";
 pub(crate) struct Rules {
     /// The real path of the worktree, and of the other folders its settings open.
     folders: Vec<PathBuf>,
+    /// The real paths of the agent's own folders that it may read, and of those it may write too.
+    descriptions: Vec<PathBuf>,
+    notes: Vec<PathBuf>,
     home: PathBuf,
     allow: Vec<String>,
     deny: Vec<String>,
@@ -520,6 +542,8 @@ impl Rules {
         }
         let mut rules = Rules {
             folders: vec![worktree.to_path_buf()],
+            descriptions: Vec::new(),
+            notes: Vec::new(),
             allow: extra.to_vec(),
             // What the owner of this machine refuses everywhere is refused here too.
             deny: rules_in(&settings(&home.join(".claude/settings.json"))?, "deny"),
@@ -544,6 +568,30 @@ impl Rules {
             project.iter().for_each(|one| rules.hooks.add(one));
         }
         Ok(rules)
+    }
+
+    /// Opens what the session `session` needs of the agent's `own` files in the home folder `home`: the
+    /// descriptions of the MCP servers `servers` and its own notes.
+    pub(crate) fn open_own<'a>(
+        &mut self,
+        own: &OwnFiles,
+        home: &Path,
+        servers: impl Iterator<Item = &'a str>,
+        session: &str,
+    ) {
+        // Only what holds the folder is followed: one that is a link itself would open what it leads to.
+        let folder = |of: &str, name: &str| {
+            let mut parts = Path::new(name).components();
+            let one = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
+            let of = home.join(of);
+            (one && of.is_absolute())
+                .then(|| real_path(&of))
+                .flatten()
+                .map(|of| of.join(name))
+        };
+        self.descriptions
+            .extend(servers.filter_map(|server| folder(own.descriptions, server)));
+        self.notes.extend(folder(own.notes, session));
     }
 
     /// Whether the agent may do `action` in the session `session`, by the rules and then the project's hooks,
@@ -752,9 +800,7 @@ impl Rules {
 
     /// `path`, a real one, as seen from the open folder it is in.
     fn inside<'a>(&self, path: &'a Path) -> Option<&'a Path> {
-        self.folders
-            .iter()
-            .find_map(|folder| path.strip_prefix(folder).ok())
+        within(&self.folders, path)
     }
 
     /// Whether a rule for one of `tools` in `rules` names `path`, a real one.
@@ -797,7 +843,10 @@ impl Rules {
 
     /// Whether the agent may read `path`, a real one.
     fn may_read(&self, path: &Path) -> Result<(), String> {
-        let inside = self.inside(path);
+        let inside = self
+            .inside(path)
+            .or_else(|| within(&self.descriptions, path))
+            .or_else(|| within(&self.notes, path));
         self.not_secret(path, inside)?;
         if self.denies("Read") || self.names(&self.deny, &["Read"], path) {
             return Err(format!(
@@ -830,7 +879,8 @@ impl Rules {
         const TOOLS: [&str; 2] = ["Edit", "Write"];
         let path = &self.real(path)?;
         let inside = self.inside(path);
-        self.not_secret(path, inside)?;
+        let note = within(&self.notes, path);
+        self.not_secret(path, inside.or(note))?;
         if inside.is_some_and(is_protected) {
             return Err(format!(
                 "{} sets what git, orq or an editor runs, which no agent may change",
@@ -854,7 +904,8 @@ impl Rules {
                 path.display()
             ));
         }
-        if (inside.is_some() && every(&self.allow)) || self.names(&self.allow, &TOOLS, path) {
+        let open = note.is_some() || (inside.is_some() && every(&self.allow));
+        if open || self.names(&self.allow, &TOOLS, path) {
             return Ok(());
         }
         Err(match inside {

@@ -56,6 +56,8 @@ pub(crate) struct Place {
     pub(crate) cwd: PathBuf,
     /// The file the agent was told to write once its work is done.
     pub(crate) marker: Option<PathBuf>,
+    /// The agent's home folder.
+    pub(crate) home: PathBuf,
     /// What the agent may do, or why that is not known.
     rules: Result<Rules, String>,
     servers: Servers,
@@ -377,6 +379,10 @@ impl Talk {
             ))));
         };
         self.session = id.to_string();
+        if let (Some(own), Ok(rules)) = (&self.order.plugin.own_files, &mut self.place.rules) {
+            let servers = servers.iter().filter_map(|server| server["name"].as_str());
+            rules.open_own(own, &self.place.home, servers, id);
+        }
         self.offer(&session);
         self.choose("model", "{model}", &self.order.model.clone())?;
         if let Some(thinking) = self.order.thinking.clone() {
@@ -745,8 +751,8 @@ impl Talk {
         Ok(())
     }
 
-    /// Takes in what the agent says about a tool call, and shows it once it runs and once it is done. A call
-    /// that did what the agent had to ask for ends the session.
+    /// Takes in what the agent says about a tool call, and shows it once it is done. A call that did what the
+    /// agent had to ask for ends the session. One in progress may still be asked for: agy says so first.
     fn tool_call(&mut self, update: &Value) -> Result<(), Stop> {
         let id = update["toolCallId"].as_str().unwrap_or("").to_string();
         let mut call = self.calls.remove(&id).unwrap_or_default();
@@ -760,7 +766,7 @@ impl Talk {
         // A refused call fails, and so does an edit that finds no place in its file; a command that failed
         // without a refusal ran.
         let did = match status.as_str() {
-            "in_progress" | "completed" => true,
+            "completed" => true,
             "failed" => !call.refused && matches!(action, Action::Command { .. }),
             _ => false,
         };
@@ -901,7 +907,7 @@ impl Talk {
     /// Shows how a tool call ended: that it failed, and what a test run counted.
     fn show_result(&mut self, call: &Call, action: &Action, status: &str) {
         let tests = action.tool().ends_with("__run_tests");
-        if status == "in_progress" || (status == "completed" && !tests) {
+        if status == "completed" && !tests {
             return;
         }
         let text = call_text(&call.fields);
@@ -1022,7 +1028,11 @@ pub(crate) fn place(
     // The servers are not the agent's: they keep the person's home folder when it gets one of its own.
     let own_home = order.plugin.own_settings.is_some();
     let servers_env = env.iter().filter(|(name, _)| own_home && name == "HOME");
+    let home = env.iter().find(|(name, _)| name == "HOME");
     Place {
+        home: home
+            .map(|(_, home)| PathBuf::from(home))
+            .unwrap_or_default(),
         rules: Rules::read(&cwd, &order.allowed, env),
         servers: Servers::read(&cwd, env, servers_env.cloned().collect()),
         waits: Waits::of(env),
@@ -1045,6 +1055,7 @@ mod tests {
             start: &["acp", "--model={model}", "--thinking={thinking}"],
             env: &[],
             own_settings: None,
+            own_files: None,
             thinking_levels: &["high"],
             list_models: &[],
             offered_models: |_| Vec::new(),
