@@ -136,12 +136,13 @@ impl Hooks {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        // First, as a program the hook left would hold its output open and what it said would not be read.
+        child.end_group();
         let text = |from: Option<Receiver<String>>| {
             from.and_then(|from| from.recv_timeout(Duration::from_secs(1)).ok())
                 .unwrap_or_default()
         };
         let (stdout, stderr) = (text(stdout), text(stderr));
-        child.end_group();
         let status = child.reap().ok().and_then(|status| status.code());
         Ok(Some(Said {
             status,

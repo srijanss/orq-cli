@@ -226,11 +226,12 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
     fs::write(outside.join("notes"), "private\n").unwrap();
     fs::write(cwd.join(".env"), "KEY=1\n").unwrap();
     std::os::unix::fs::symlink(&outside, cwd.join("linked")).unwrap();
-    // One hook answers with a decision and one with its exit code; the second needs the session's environment.
+    // One hook answers with a decision and leaves a program that holds its output open; the other answers with
+    // its exit code, and needs the session's environment.
     let deny = r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"built by the gate"}}"#;
     let hook = |matcher: &str, command: String| serde_json::json!({"matcher": matcher, "hooks": [{"type": "command", "command": command}]});
     let settings = serde_json::json!({"hooks": {"PreToolUse": [
-        hook("Bash", format!("grep -q '\"command\":\"cargo build\"' && echo '{deny}'; exit 0")),
+        hook("Bash", format!("grep -q '\"command\":\"cargo build\"' && echo '{deny}'; sleep 300 & exit 0")),
         hook("Edit|Write", "[ \"$GUARD\" = 1 ] && grep -q made.txt && echo made by a script >&2 && exit 2; exit 0".to_string()),
     ]}});
     fs::write(cwd.join(".claude/settings.json"), settings.to_string()).unwrap();
