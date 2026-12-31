@@ -209,12 +209,19 @@ impl ModelProfiles {
                 "the profile {name} is not defined in the model profiles"
             ));
         };
-        (role == AgentRole::Implementer && orq_agents::only_reviews(&profile.harness)).then(|| {
-            format!(
-                "the profile {name} runs on {}, which only reviews; pick another for the implementer",
-                profile.harness
-            )
-        })
+        let harness = &profile.harness;
+        match role {
+            AgentRole::Implementer => orq_agents::only_reviews(harness).then(|| {
+                format!(
+                    "the profile {name} runs on {harness}, which only reviews; pick another for the implementer"
+                )
+            }),
+            AgentRole::Reviewer => orq_agents::only_builds(harness).then(|| {
+                format!(
+                    "the profile {name} runs on {harness}, which only builds; pick another for the reviewer"
+                )
+            }),
+        }
     }
 
     /// The profile name `[roles]` assigns to the role, if any.

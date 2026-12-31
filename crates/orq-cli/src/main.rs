@@ -232,9 +232,14 @@ fn list_pi_models(program: &Path, timeout: std::time::Duration) -> Vec<String> {
 
 /// The output of `pi --list-models`, as [`list_pi_models`] runs it; `None` when it cannot be listed.
 fn pi_model_listing(program: &Path, timeout: std::time::Duration) -> Option<String> {
+    model_listing(program, &["--list-models"], timeout)
+}
+
+/// What `program` prints when it is run with `args` to list its models; `None` when it cannot be listed.
+fn model_listing(program: &Path, args: &[&str], timeout: std::time::Duration) -> Option<String> {
     const CAP: u64 = 256 * 1024;
     let Ok(mut child) = std::process::Command::new(program)
-        .arg("--list-models")
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -302,6 +307,17 @@ fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<Str
             Vec::new()
         });
         options.push(("agy".to_string(), models));
+    }
+    for plugin in orq_agents::plugins() {
+        let Some(program) = find(plugin.program) else {
+            continue;
+        };
+        let printed = match pipeline::sandbox_refuses("implementer", &program) {
+            Some(_) => None,
+            None => model_listing(&program, plugin.list_models, PI_LISTING_WAIT),
+        };
+        let models = printed.map(|printed| (plugin.offered_models)(&printed));
+        options.push((plugin.name.to_string(), models.unwrap_or_default()));
     }
     options
 }
@@ -498,6 +514,26 @@ mod launch_tests {
             ]
         );
         assert!(super::agent_options(&|_: &str| None).is_empty());
+    }
+
+    #[test]
+    fn agent_options_offer_a_plug_in_by_its_program_with_the_models_its_description_lets_through() {
+        let dir = orq_test_support::process_temp_dir().join("offered-plug-in");
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("orq-stand-in-agent");
+        orq_test_support::write_executable(
+            &program,
+            "#!/bin/sh\n[ \"$*\" = models ] && printf 'large\\ninternal-try\\nsmall\\n'\n",
+        );
+        let find = |name: &str| (name == "orq-stand-in-agent").then(|| program.clone());
+
+        assert_eq!(
+            super::agent_options(&find),
+            [(
+                "orq-stand-in".to_string(),
+                vec!["large".to_string(), "small".to_string()]
+            )]
+        );
     }
 
     #[test]

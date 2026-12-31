@@ -7,6 +7,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::acp_servers::settings_env;
+use crate::acp_session::{place, resumable, start_arguments, Conversation, Streams};
 use crate::store::{Event, RunStore, StoreError};
 
 const STAGE: &str = "implement_and_review";
@@ -151,24 +153,52 @@ fn run_session(
     };
     store.append_event(&event("stage.started", started))?;
 
+    // A plug-in's session is held by orq itself: what its arguments order is for orq, not for the agent, and
+    // nobody can be at it on a terminal.
+    let mut plugin = orq_agents::plugin_session(session.args);
+    let mut conversation = None;
+    let held = plugin.is_some();
+    let terminal = session.terminal && !held;
+    let arguments = match &plugin {
+        Some(order) => start_arguments(order),
+        None => session.args.to_vec(),
+    };
     let mut command = Command::new(session.program);
-    command
-        .args(session.args)
-        .current_dir(session.cwd)
-        .env_clear();
+    command.args(arguments).current_dir(session.cwd).env_clear();
     for name in REQUIRED_ENV {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
     }
+    if held {
+        // Claude reads these from the settings by itself.
+        command.envs(settings_env(session.cwd));
+    }
     command.envs(session.env.iter().map(|(name, value)| (name, value)));
     // Unique to this start, so ending one session never reaches another's processes.
     let mark = next_event_id(run_id);
     command.env(SESSION_MARK, &mark);
+    let mut held_at = plugin.as_ref().map(|order| {
+        let given = command.get_envs().filter_map(|(name, value)| {
+            let value = value?.to_string_lossy().into_owned();
+            Some((name.to_string_lossy().into_owned(), value))
+        });
+        let env: Vec<(String, String)> = given.collect();
+        place(order, session.cwd, &env, session.exit_marker)
+    });
     // A session on the terminal writes nothing to its log, so orq writes there how it started and ended.
     let mut terminal_log = None;
     let mut progress_log = None;
-    if session.terminal {
+    let mut to_agent = None;
+    if held {
+        let (reader, writer) = std::io::pipe()?;
+        command
+            .stdin(reader)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        to_agent = Some(writer);
+        progress_log = Some(log);
+    } else if terminal {
         command
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
@@ -197,7 +227,7 @@ fn run_session(
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
-        if session.terminal {
+        if terminal {
             // SAFETY: only async-signal-safe calls (signal, isatty, tcsetpgrp, getpid) run between fork and exec.
             unsafe {
                 command.pre_exec(|| {
@@ -214,12 +244,27 @@ fn run_session(
     }
     // A session closed by orq never gets to undo what it did to the terminal, so orq does.
     #[cfg(unix)]
-    let terminal_settings = session.terminal.then(saved_terminal_settings).flatten();
+    let terminal_settings = terminal.then(saved_terminal_settings).flatten();
     let status = cleared
         .and_then(|()| crate::child_groups::spawn(&mut command))
         .and_then(|mut child| {
-            let progress = match (child.take_output().0, progress_log.take()) {
-                (Some(stdout), Some(log)) => Some(spawn_progress(stdout, log)),
+            let progress = match (child.take_output(), progress_log.take()) {
+                ((Some(stdout), Some(stderr)), Some(log)) => {
+                    // orq's own copy of the pipe's other end: the agent's is the only one left open.
+                    command.stdin(Stdio::null());
+                    if let (Some(order), Some(place), Some(stdin)) =
+                        (plugin.take(), held_at.take(), to_agent.take())
+                    {
+                        let streams = Streams {
+                            stdin,
+                            stdout,
+                            stderr,
+                        };
+                        conversation = Some(Conversation::start(order, place, streams, log));
+                    }
+                    None
+                }
+                ((Some(stdout), None), Some(log)) => Some(spawn_progress(stdout, log)),
                 _ => None,
             };
             if let Some(log) = &terminal_log {
@@ -233,8 +278,14 @@ fn run_session(
                     ),
                 );
             }
-            let limit = (!session.terminal).then_some(limit);
-            let end = wait_for_session(child, session.exit_marker, limit, &mark);
+            let limit = (!terminal).then_some(limit);
+            let marker = session.exit_marker;
+            let end = match &mut conversation {
+                Some(conversation) => {
+                    wait_for_conversation(child, conversation, marker, limit, &mark)
+                }
+                None => wait_for_session(child, marker, limit, &mark),
+            };
             // The rest of the output is written before the log is read, and nothing after the stage ends.
             if let Some(progress) = progress {
                 progress.finish();
@@ -249,6 +300,13 @@ fn run_session(
             }
             end
         });
+    let status = match status {
+        Err(err) if held => Ok(SessionEnd::Stopped(resumable(&format!(
+            "could not start {}: {err}",
+            session.program
+        )))),
+        status => status,
+    };
     let marker = session.exit_marker.and_then(marker_report);
     let (reported, notes, tasks) = match marker {
         Some(Marker::Problem(problem)) => (Some(problem), None, Vec::new()),
@@ -259,7 +317,7 @@ fn run_session(
     let finished = match &status {
         Ok(SessionEnd::Closed) => true,
         Ok(SessionEnd::Exited(status)) => status.success(),
-        Ok(SessionEnd::TimedOut) | Err(_) => false,
+        Ok(SessionEnd::TimedOut | SessionEnd::Stopped(_)) | Err(_) => false,
     };
     let signal = match &status {
         Ok(SessionEnd::Exited(status)) => exit_signal(status),
@@ -281,9 +339,10 @@ fn run_session(
             ),
         },
         Ok(SessionEnd::TimedOut) => SESSION_LIMIT_REASON.to_string(),
+        Ok(SessionEnd::Stopped(reason)) => reason.clone(),
         Err(err) => format!("could not start {}: {err}", session.program),
     };
-    let timed_out = matches!(status, Ok(SessionEnd::TimedOut));
+    let ended_part_way = matches!(status, Ok(SessionEnd::TimedOut | SessionEnd::Stopped(_)));
     let (outcome, reason) = match status {
         _ if finished && reported.is_some() => (
             ImplementOutcome {
@@ -318,7 +377,7 @@ fn run_session(
             },
             Some(ended.clone()),
         ),
-        Ok(SessionEnd::TimedOut) | Err(_) => (
+        Ok(SessionEnd::TimedOut | SessionEnd::Stopped(_)) | Err(_) => (
             ImplementOutcome {
                 success: false,
                 exit_code: None,
@@ -334,7 +393,7 @@ fn run_session(
             log_line(log, reason);
         }
     }
-    let closing = match reason {
+    let mut closing = match reason {
         None => event(
             "stage.completed",
             serde_json::json!({ "exit_code": outcome.exit_code }),
@@ -348,10 +407,18 @@ fn run_session(
             event("stage.failed", payload)
         }
     };
+    // No field here may say "token": a value under such a name is stored as a hidden secret.
+    if let Some(tokens) = conversation.and_then(|held| held.into_ended().tokens) {
+        closing.payload["usage"] = serde_json::json!({
+            "input": tokens.input,
+            "cached_input": tokens.cached_input,
+            "output": tokens.output,
+        });
+    }
     store.append_event(&closing)?;
     // An error, not an outcome: no caller may go on to judge the work of a session ended part-way.
-    if timed_out {
-        return Err(StoreError::SessionLimit(SESSION_LIMIT_REASON.to_string()));
+    if ended_part_way {
+        return Err(StoreError::SessionLimit(ended));
     }
     // Notes from a session that finished are kept for the report; a failed stage already says why.
     if let Some(notes) = notes.filter(|_| outcome.success) {
@@ -476,8 +543,7 @@ fn write_progress_line(
 /// Whether `output` has something to read (or has ended) within `PROGRESS_POLL_MS`, so a read
 /// does not block a reader that may be told to stop.
 #[cfg(unix)]
-fn readable(output: &std::process::ChildStdout) -> bool {
-    use std::os::unix::io::AsRawFd;
+pub(crate) fn readable(output: &impl std::os::unix::io::AsRawFd) -> bool {
     let mut poll = libc::pollfd {
         fd: output.as_raw_fd(),
         events: libc::POLLIN,
@@ -602,7 +668,7 @@ fn progress_event(
 
 /// What a tool call is about: its description (a command's, not the command itself), else the file
 /// or search it names, else its first text argument.
-fn tool_argument(input: &serde_json::Value) -> Option<&str> {
+pub(crate) fn tool_argument(input: &serde_json::Value) -> Option<&str> {
     const KEYS: [&str; 8] = [
         "description",
         "file_path",
@@ -620,7 +686,7 @@ fn tool_argument(input: &serde_json::Value) -> Option<&str> {
 }
 
 /// The text of a tool result, whether given as a string or as a list of text parts.
-fn result_text(content: Option<&serde_json::Value>) -> String {
+pub(crate) fn result_text(content: Option<&serde_json::Value>) -> String {
     match content {
         Some(serde_json::Value::String(text)) => text.clone(),
         Some(serde_json::Value::Array(parts)) => parts
@@ -633,7 +699,7 @@ fn result_text(content: Option<&serde_json::Value>) -> String {
 }
 
 /// The passed and failed counts and the duration in milliseconds of a `run_tests` result.
-fn test_counts(text: &str) -> Option<(u64, u64, Option<u64>)> {
+pub(crate) fn test_counts(text: &str) -> Option<(u64, u64, Option<u64>)> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let result = value.get("testResult").unwrap_or(&value);
     let passed = result.get("passed")?.as_u64()?;
@@ -647,7 +713,7 @@ fn test_counts(text: &str) -> Option<(u64, u64, Option<u64>)> {
 
 /// The first non-blank line of `text`, redacted, with control characters as spaces and cut to
 /// `PROGRESS_SUMMARY_LIMIT` characters.
-fn summary(text: Option<&str>) -> String {
+pub(crate) fn summary(text: Option<&str>) -> String {
     let first = text
         .unwrap_or("")
         .lines()
@@ -967,6 +1033,8 @@ enum SessionEnd {
     Closed,
     /// The session had worked for its limit and orq ended it.
     TimedOut,
+    /// A plug-in's session could not go on, for this reason.
+    Stopped(String),
 }
 
 /// The most one look at a running session adds to its working time. Looks are far closer together
@@ -1040,6 +1108,60 @@ fn wait_for_session(
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// How long a plug-in's agent is given to end its turn once it has written its marker: the answer that ends
+/// the turn has its token counts.
+const TURN_GRACE: Duration = Duration::from_secs(10);
+/// How long the rest of what an agent said is read once its program has ended.
+const LAST_WORDS: Duration = Duration::from_secs(2);
+
+/// Waits for the end of a plug-in's session, then ends its agent `child` and everything it started: an agent
+/// does not end by itself when its work is done.
+fn wait_for_conversation(
+    child: crate::child_groups::TrackedChild,
+    conversation: &mut Conversation,
+    marker: Option<&Path>,
+    limit: Option<Duration>,
+    mark: &str,
+) -> std::io::Result<SessionEnd> {
+    let mut seen: Option<Instant> = None;
+    let mut working = WorkingTime::since(Instant::now());
+    let mut timed_out = false;
+    let mut gone = None;
+    loop {
+        let worked = working.at(Instant::now());
+        if conversation.has_ended() {
+            break;
+        }
+        if child.has_exited().unwrap_or(true) {
+            // A program it left behind can hold its output open, so that no end is ever heard.
+            if !conversation.finish(LAST_WORDS) && !marker.is_some_and(Path::exists) {
+                gone = Some(conversation.gone());
+            }
+            break;
+        }
+        if marker.is_some_and(Path::exists) {
+            if seen.get_or_insert_with(Instant::now).elapsed() >= TURN_GRACE {
+                conversation.finish(Duration::ZERO);
+                break;
+            }
+        } else if limit.is_some_and(|limit| worked >= limit) {
+            conversation.finish(Duration::ZERO);
+            timed_out = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    #[cfg(unix)]
+    end_started(child.id(), mark);
+    end_group(child.id());
+    let _ = child.reap();
+    Ok(match conversation.problem().or(gone) {
+        _ if timed_out => SessionEnd::TimedOut,
+        Some(problem) => SessionEnd::Stopped(problem),
+        None => SessionEnd::Closed,
+    })
 }
 
 /// Names, in a session's environment, the processes it started.

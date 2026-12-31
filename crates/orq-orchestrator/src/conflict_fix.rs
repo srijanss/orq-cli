@@ -182,7 +182,7 @@ pub fn conflict_fix_task(
 
 /// `words` as a shell command line: each word that is not plain is single-quoted, so it stays one
 /// argument and nothing in it is read as shell syntax.
-fn shell_words(words: &[String]) -> String {
+pub(crate) fn shell_words(words: &[String]) -> String {
     let plain = |word: &str| {
         !word.is_empty()
             && word

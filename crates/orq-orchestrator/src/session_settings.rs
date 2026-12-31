@@ -1264,7 +1264,7 @@ fn pattern_matches(rule: &str, command: &str) -> bool {
 }
 
 /// Whether `text` is `pattern` with each `*` in it standing for any text, none included.
-fn glob_matches(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob_matches(pattern: &str, text: &str) -> bool {
     let (pattern, text): (Vec<char>, Vec<char>) =
         (pattern.chars().collect(), text.chars().collect());
     let (mut p, mut t) = (0, 0);

@@ -2066,10 +2066,11 @@ fn project_harnesses(repo: &Path) -> Vec<String> {
 /// A warning for each of the project's harnesses that is not on `path`.
 pub(crate) fn harness_warnings(repo: &Path, path: &str) -> Vec<String> {
     project_harnesses(repo)
-        .into_iter()
-        .filter(|harness| !on_path(harness, path))
-        .map(|harness| {
-            format!("runs will fail: {harness} is not on the PATH the service gets ({path})")
+        .iter()
+        .map(|harness| orq_agents::harness_program(harness))
+        .filter(|program| !on_path(program, path))
+        .map(|program| {
+            format!("runs will fail: {program} is not on the PATH the service gets ({path})")
         })
         .collect()
 }

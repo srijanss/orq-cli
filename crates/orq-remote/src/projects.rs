@@ -2939,6 +2939,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             }
             if orq_agents::only_reviews(&harness) {
                 option["roles"] = serde_json::json!(["reviewer"]);
+            } else if orq_agents::only_builds(&harness) {
+                option["roles"] = serde_json::json!(["implementer"]);
             }
             option
         };

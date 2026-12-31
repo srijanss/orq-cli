@@ -237,6 +237,30 @@ fn agy_is_a_reviewer_by_a_files_profile_or_by_its_own_name_and_never_the_impleme
 }
 
 #[test]
+fn a_plug_in_builds_and_never_reviews() {
+    let text = format!(
+        "{USER}\n[models.stand-in]\nharness = \"orq-stand-in\"\nmodel = \"large\"\nthinking = \"high\"\n"
+    );
+    let configured = profiles("plug-in", &text);
+    let none = config(None, None);
+
+    let resolved = resolve_run_models(&configured, &none, &pick(Some("stand-in"), None)).unwrap();
+    assert_eq!(resolved.implementer.harness, "orq-stand-in");
+    assert_eq!(
+        configured.role_refusal(AgentRole::Implementer, "stand-in"),
+        None
+    );
+
+    let refused = resolve_run_models(&configured, &none, &pick(None, Some("stand-in")))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("orq-stand-in"), "{refused}");
+    assert!(configured
+        .role_refusal(AgentRole::Reviewer, "stand-in")
+        .is_some_and(|reason| reason.contains("orq-stand-in")));
+}
+
+#[test]
 fn a_pi_profile_is_accepted_as_the_implementer_from_the_flag_and_from_the_roles_table() {
     let flagged = resolve_run_models(
         &profiles("pi-flag", USER),

@@ -16,7 +16,7 @@ fn setup(tag: &str) -> (RunStore, PathBuf) {
 
 /// Whether the process whose id `pid_file` holds soon stops running. Its descendants sleep far longer
 /// than this waits, so one that stops was killed.
-fn killed_soon(pid_file: &std::path::Path) -> bool {
+pub(crate) fn killed_soon(pid_file: &std::path::Path) -> bool {
     let pid = fs::read_to_string(pid_file).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

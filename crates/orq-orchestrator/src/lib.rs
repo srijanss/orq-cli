@@ -2,6 +2,11 @@
 //! apart from the CLI and the popup that drive it.
 
 mod accept;
+mod acp_commands;
+mod acp_hooks;
+mod acp_rules;
+mod acp_servers;
+mod acp_session;
 mod agy_lock;
 mod agy_project;
 mod agy_review;

@@ -36,8 +36,168 @@ pub fn effort_levels(harness: &str) -> &'static [&'static str] {
         "claude" => &["low", "medium", "high", "xhigh", "max"],
         "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         "agy" => &["low", "medium", "high"],
-        _ => &[],
+        other => plugin_named(other).map_or(&[], |plugin| plugin.thinking_levels),
     }
+}
+
+/// A coding agent described to orq, which runs it over the Agent Client Protocol and decides on every
+/// action it asks for. docs/adding-an-agent.md says how to write one.
+#[derive(Debug)]
+pub struct AgentPlugin {
+    /// The harness name profiles and settings use.
+    pub name: &'static str,
+    /// The program looked up on PATH.
+    pub program: &'static str,
+    /// The arguments that make the program speak the protocol on its stdin and stdout. `{model}` and
+    /// `{thinking}` in one stand for the run's choice; one that is not named here is set in the session.
+    pub start: &'static [&'static str],
+    /// The thinking levels it takes, lowest first.
+    pub thinking_levels: &'static [&'static str],
+    /// The arguments that make the program print its models.
+    pub list_models: &'static [&'static str],
+    /// The models orq offers of those the program printed.
+    pub offered_models: fn(&str) -> Vec<String>,
+    /// The tokens an answer to `session/prompt` counts, when it has any.
+    pub tokens: fn(&serde_json::Value) -> Option<TokenCounts>,
+    /// Whether each answer counts the whole session so far and not only its own turn.
+    pub tokens_are_totals: bool,
+    /// Texts, in lower case, that one of the agent's errors holds when its quota is used up.
+    pub quota_errors: &'static [&'static str],
+    /// The same when nobody is signed in to it.
+    pub sign_in_errors: &'static [&'static str],
+    /// The same for an error that goes away when the same is tried again.
+    pub passing_errors: &'static [&'static str],
+}
+
+/// The tokens a plug-in's agent used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenCounts {
+    /// Input not read from the cache, with what was written to it.
+    pub input: u64,
+    pub cached_input: u64,
+    pub output: u64,
+}
+
+/// What an error of a plug-in's agent means for the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentFailure {
+    Quota,
+    SignIn,
+    Passing,
+    Other,
+}
+
+impl AgentPlugin {
+    /// What the agent's error `message` means.
+    pub fn failure(&self, message: &str) -> AgentFailure {
+        let message = message.to_lowercase();
+        let holds = |texts: &[&str]| texts.iter().any(|text| message.contains(text));
+        if holds(self.quota_errors) {
+            AgentFailure::Quota
+        } else if holds(self.sign_in_errors) {
+            AgentFailure::SignIn
+        } else if holds(self.passing_errors) {
+            AgentFailure::Passing
+        } else {
+            AgentFailure::Other
+        }
+    }
+}
+
+/// The token counts as the protocol's draft has them, under `usage` in the answer to `session/prompt`: for the
+/// `tokens` of an agent that follows it.
+pub fn protocol_tokens(answer: &serde_json::Value) -> Option<TokenCounts> {
+    let usage = &answer["usage"];
+    let count = |name: &str| usage[name].as_u64();
+    Some(TokenCounts {
+        input: count("inputTokens")?.saturating_add(count("cachedWriteTokens").unwrap_or(0)),
+        cached_input: count("cachedReadTokens").unwrap_or(0),
+        output: count("outputTokens")?,
+    })
+}
+
+/// The agents orq knows by description. They are part of orq's code and none is read from a file, as a
+/// description decides what may run on this machine.
+const PLUGINS: &[AgentPlugin] = &[
+    // The agent orq's own tests run; an installed orq does not have it.
+    #[cfg(debug_assertions)]
+    AgentPlugin {
+        name: "orq-stand-in",
+        program: "orq-stand-in-agent",
+        start: &["acp"],
+        thinking_levels: &["low", "high"],
+        list_models: &["models"],
+        offered_models: |printed| {
+            let offered = |name: &&str| !name.starts_with("internal-");
+            printed
+                .lines()
+                .filter(offered)
+                .map(str::to_string)
+                .collect()
+        },
+        tokens: protocol_tokens,
+        tokens_are_totals: false,
+        quota_errors: &["quota reached"],
+        sign_in_errors: &["sign in"],
+        passing_errors: &["overloaded"],
+    },
+];
+
+/// Every agent described as a plug-in.
+pub fn plugins() -> &'static [AgentPlugin] {
+    PLUGINS
+}
+
+fn plugin_named(name: &str) -> Option<&'static AgentPlugin> {
+    PLUGINS.iter().find(|plugin| plugin.name == name)
+}
+
+/// Whether `harness` can be a run's implementer and nothing else: a plug-in, whose sessions only build.
+pub fn only_builds(harness: &str) -> bool {
+    plugin_named(harness).is_some()
+}
+
+/// The program `harness` runs, looked up on PATH: a plug-in names its own, any other is called as itself.
+pub fn harness_program(harness: &str) -> &str {
+    plugin_named(harness).map_or(harness, |plugin| plugin.program)
+}
+
+/// The first argument of a list that is an order to orq and not the agent's own arguments.
+const PLUGIN_SESSION: &str = "orq:plugin-session";
+
+/// The session a plug-in's adapter orders: orq holds it with the agent, so the task and the rules are for orq
+/// and never on the agent's command line.
+#[derive(Debug, Clone)]
+pub struct PluginSession {
+    pub plugin: &'static AgentPlugin,
+    pub model: String,
+    pub thinking: Option<String>,
+    /// Permission rules of this session besides those in its worktree's settings.
+    pub allowed: Vec<String>,
+    pub prompt: String,
+}
+
+/// The session that `args`, made by a plug-in's adapter, order; `None` for the arguments of another harness.
+pub fn plugin_session(args: &[String]) -> Option<PluginSession> {
+    let [first, name, order] = args else {
+        return None;
+    };
+    if first != PLUGIN_SESSION {
+        return None;
+    }
+    let order: serde_json::Value = serde_json::from_str(order).ok()?;
+    let text = |key: &str| order[key].as_str().map(str::to_string);
+    Some(PluginSession {
+        plugin: plugin_named(name)?,
+        model: text("model")?,
+        thinking: text("thinking"),
+        allowed: order["allowed"]
+            .as_array()?
+            .iter()
+            .filter_map(|rule| rule.as_str().map(str::to_string))
+            .collect(),
+        prompt: text("prompt")?,
+    })
 }
 
 /// Whether `harness` can be a run's reviewer and nothing else: `agy` (Google Antigravity) has no adapter,
@@ -377,8 +537,102 @@ pub fn adapter_for(harness: &str) -> Result<Box<dyn HarnessAdapter>, AdapterErro
     match harness {
         "claude" => Ok(Box::new(Claude)),
         "pi" => Ok(Box::new(Pi)),
-        other => Err(AdapterError::UnknownHarness(other.to_string())),
+        other => match plugin_named(other) {
+            Some(plugin) => Ok(Box::new(Plugin(plugin))),
+            None => Err(AdapterError::UnknownHarness(other.to_string())),
+        },
     }
+}
+
+/// The adapter of an agent described as a plug-in. Nobody can type into its sessions, so none is attended.
+struct Plugin(&'static AgentPlugin);
+
+impl Plugin {
+    fn order(&self, implementer: &ModelSpec, allowed: &[String], prompt: String) -> Vec<String> {
+        // The rules the worktree's settings hold are read there; this one is only given to a session.
+        let allowed: Vec<&String> = allowed
+            .iter()
+            .filter(|rule| *rule == GATE_FIX_RERUN_RULE)
+            .collect();
+        let order = serde_json::json!({
+            "model": implementer.model,
+            "thinking": implementer.thinking,
+            "allowed": allowed,
+            "prompt": prompt,
+        });
+        vec![
+            PLUGIN_SESSION.to_string(),
+            self.0.name.to_string(),
+            order.to_string(),
+        ]
+    }
+}
+
+impl HarnessAdapter for Plugin {
+    fn name(&self) -> &'static str {
+        self.0.name
+    }
+
+    fn capabilities(&self) -> &'static [Capability] {
+        &[Capability::PrintMode]
+    }
+
+    fn implement_argv(&self, request: &ImplementRequest<'_>) -> Result<Vec<String>, AdapterError> {
+        let request = ImplementRequest {
+            attended: false,
+            ..request.clone()
+        };
+        // The protocol has no command that starts a skill, so the task names the skill's file.
+        let command =
+            "Read and follow `.agents/skills/implement-and-review/SKILL.md`. Its arguments:";
+        let prompt = implement_prompt(self.0.name, command, &request)?;
+        Ok(self.order(&request.implementer, request.allowed_commands, prompt))
+    }
+
+    fn fix_argv(&self, request: &FixRequest<'_>) -> Result<Vec<String>, AdapterError> {
+        let request = FixRequest {
+            attended: false,
+            ..request.clone()
+        };
+        let prompt = fix_prompt(self.0.name, &request)?;
+        Ok(self.order(&request.implementer, request.allowed_commands, prompt))
+    }
+
+    fn investigate_argv(
+        &self,
+        request: &InvestigateRequest<'_>,
+    ) -> Result<Vec<String>, AdapterError> {
+        let request = InvestigateRequest {
+            attended: false,
+            ..request.clone()
+        };
+        let prompt = investigate_prompt(self.0.name, &request)?;
+        Ok(self.order(&request.implementer, request.allowed_commands, prompt))
+    }
+}
+
+/// An implementer's model, which claude and pi take as a plain argument. A plug-in's goes into the protocol
+/// or a whole argument, so its name may hold spaces; the agent itself says whether it has that model.
+fn checked_implementer_model(implementer: &ModelSpec) -> Result<(), AdapterError> {
+    let model = &implementer.model;
+    if plugin_named(&implementer.harness).is_none() {
+        return plain("implementer model", model);
+    }
+    if model.trim().is_empty() || model.starts_with('-') || model.chars().any(char::is_control) {
+        return Err(AdapterError::InvalidValue {
+            field: "implementer model",
+            value: model.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// A reviewer the project's review tool starts by itself: a plug-in only builds.
+fn checked_reviewer_harness(harness: &str) -> Result<(), AdapterError> {
+    if only_builds(harness) {
+        return Err(AdapterError::UnknownHarness(harness.to_string()));
+    }
+    adapter_for(harness).map(|_| ())
 }
 
 /// A plain word: no whitespace, no leading dash, nothing a shell or the
@@ -761,7 +1015,7 @@ fn fix_prompt(harness: &'static str, request: &FixRequest<'_>) -> Result<String,
             requested: request.implementer.harness.clone(),
         });
     }
-    plain("implementer model", &request.implementer.model)?;
+    checked_implementer_model(&request.implementer)?;
     let Some(task) = checked_context(request.task)? else {
         return Err(AdapterError::InvalidValue {
             field: "task",
@@ -1136,7 +1390,7 @@ const HELD_CHORES: &str = "\n\nIn the feature ledger orq sets each chore of this
 /// How the session hands the run's backup reviewer to the review rounds it starts.
 fn backup_reviewer_wording(backup: &ModelSpec) -> Result<String, AdapterError> {
     if !only_reviews(&backup.harness) {
-        adapter_for(&backup.harness)?;
+        checked_reviewer_harness(&backup.harness)?;
     }
     reviewer_model_for_prompt(backup)?;
     let mut named = serde_json::json!({"reviewer": backup.harness, "model": backup.model});
@@ -1169,9 +1423,9 @@ fn implement_prompt(
     for feature in request.features {
         plain("feature", feature)?;
     }
-    plain("implementer model", &request.implementer.model)?;
+    checked_implementer_model(&request.implementer)?;
     if !only_reviews(&request.reviewer.harness) {
-        adapter_for(&request.reviewer.harness)?;
+        checked_reviewer_harness(&request.reviewer.harness)?;
     }
     let reviewer_model = reviewer_model_for_prompt(&request.reviewer)?;
     // Reviewing again covers what came after the escalated head; the features were already implemented.
@@ -1307,7 +1561,7 @@ fn investigate_prompt(
         });
     }
     plain("feature", request.feature)?;
-    plain("implementer model", &request.implementer.model)?;
+    checked_implementer_model(&request.implementer)?;
     let report = marker_for_prompt(request.report)?;
     let mut prompt = format!(
         "Investigate feature: {feature}. Answer the question in its spec; this run changes no code.\n\nYour report: answer the question in the spec. Show the evidence: files and lines, command output, test results. Say what is known and what is guessed. End with suggested next steps under a `{SUGGESTED_DRAFTS_HEADING}` heading, each a draft-sized change: a `### <name>` heading (a feature name: lowercase letters, digits and dashes) and a one-paragraph description under it.\n\nYou may read, search, run the allowed read-only commands, and run tests through run_tests with no feature open (a check, with a regressionScope naming them). Open no TDD feature and do not write code. Make no commits and leave the worktree as you found it: a commit, or a changed tracked file, at the end makes the run fail. There is no review, no gate and no delivery.\n\nWrite the report, in Markdown, to the file {report}.",

@@ -111,6 +111,15 @@ fn owner_running_a_review_draft() {
     });
 }
 
+#[test]
+#[ignore = "started as a separate process by the tests below"]
+fn owner_running_a_plug_in_session() {
+    let Some((_, script)) = as_the_owner() else {
+        return;
+    };
+    let _ = crate::acp_session::session("stopped", "", &script).start();
+}
+
 /// Executing: there is such a process and it is not a zombie nothing has reaped yet.
 fn alive(pid: i32) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
@@ -230,6 +239,11 @@ fn a_stop_ends_what_a_database_drop_started() {
 #[test]
 fn a_stop_ends_what_a_review_draft_started() {
     stopping_the_owner_ends_its_child("owner_running_a_review_draft", libc::SIGTERM);
+}
+
+#[test]
+fn a_stop_ends_what_a_plug_in_session_started() {
+    stopping_the_owner_ends_its_child("owner_running_a_plug_in_session", libc::SIGTERM);
 }
 
 #[test]

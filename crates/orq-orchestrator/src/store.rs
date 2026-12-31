@@ -133,7 +133,8 @@ pub enum StoreError {
     NotFound(String),
     Io(std::io::Error),
     Corrupt(String),
-    /// A coding session was ended at its working-time limit: the reason the run stops with.
+    /// A coding session was ended before its work was done, at its working-time limit or because its agent
+    /// could not go on: the reason the run stops with.
     SessionLimit(String),
 }
 

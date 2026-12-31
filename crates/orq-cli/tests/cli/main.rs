@@ -12,6 +12,7 @@
 //! The test that reruns itself in a child of this binary with variables set
 //! (`in_own_process_with_env`) names itself by module path: `feature_effort_model::…`.
 
+mod acp_builder;
 mod agy_reviewer;
 mod backup_reviewer;
 mod capability_missing_skipped_with_event;

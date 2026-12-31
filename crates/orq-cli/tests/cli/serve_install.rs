@@ -263,6 +263,26 @@ fn install_warns_when_the_projects_harness_is_not_on_the_services_path_but_still
 }
 
 #[test]
+fn install_looks_for_a_plug_in_by_its_program() {
+    let world = World::new("plugin");
+    fs::write(
+        world.repo.join(".orq.toml"),
+        "[models.stand-in]\nharness = \"orq-stand-in\"\nmodel = \"large\"\n[roles]\nimplementer = \"stand-in\"\n",
+    )
+    .unwrap();
+    let out = ok(&world.install_with_path(&[], &[]));
+    assert!(
+        out.contains("runs will fail: orq-stand-in-agent is not on the PATH"),
+        "{out}"
+    );
+    let tools = world.root.join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    write_executable(&tools.join("orq-stand-in-agent"), "#!/bin/sh\n");
+    let out = ok(&world.install_with_path(&[tools.to_str().unwrap()], &[]));
+    assert!(!out.contains("orq-stand-in"), "{out}");
+}
+
+#[test]
 fn a_folder_named_twice_is_kept_once_and_percent_signs_in_the_path_are_escaped() {
     let world = World::new("dedupe");
     ok(&world.install_with_path(

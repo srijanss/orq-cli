@@ -10,6 +10,7 @@
 //! - `tests/fixture_isolation.rs` sets GIT_CONFIG_GLOBAL;
 //! - `tests/private_temp_dirs.rs` sets TMPDIR.
 
+mod acp_agent;
 mod claude_md_rules;
 mod fake_agent;
 mod fake_agent_makes_commits;

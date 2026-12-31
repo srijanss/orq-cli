@@ -339,6 +339,22 @@ fn the_agent_options_come_from_the_source_given_found_once_and_none_without_one(
 }
 
 #[test]
+fn a_plug_in_is_offered_as_the_implementer_only() {
+    let base = web_deps::private_temp_dir("projects-agent-options-plug-in");
+    let source = || vec![("orq-stand-in".to_string(), vec!["large".to_string()])];
+    let provider = StoreProjects::new(roots_under(&base), base.join("code"))
+        .with_agent_options(std::sync::Arc::new(source));
+
+    let options = provider.setting_options().unwrap().unwrap();
+
+    assert_eq!(
+        options[0]["roles"],
+        serde_json::json!(["implementer"]),
+        "{options}"
+    );
+}
+
+#[test]
 fn a_harness_found_with_no_models_is_asked_again_after_a_while_until_its_models_are_found() {
     let name = "projects_provider::a_harness_found_with_no_models_is_asked_again_after_a_while_until_its_models_are_found";
     if orq_test_support::in_own_process_with_env(name, &[]) {

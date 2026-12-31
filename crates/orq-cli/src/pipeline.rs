@@ -285,10 +285,15 @@ pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
 /// the PATH is the one install wrote, so it says how to write it again.
 fn harness_missing(harness: &str) -> String {
     let path = std::env::var("PATH").unwrap_or_default();
-    let mut reason = format!("the {harness} harness is not on PATH ({path})");
+    let program = orq_agents::harness_program(harness);
+    let mut reason = if program == harness {
+        format!("the {harness} harness is not on PATH ({path})")
+    } else {
+        format!("{program}, the program of the {harness} harness, is not on PATH ({path})")
+    };
     if crate::remote_serve::own_unit().is_some() {
         reason.push_str(&format!(
-            "; set it with `orq serve install` from a shell where `{harness}` is found"
+            "; set it with `orq serve install` from a shell where `{program}` is found"
         ));
     }
     reason
@@ -3731,7 +3736,8 @@ fn stages(
         );
     }
 
-    let Some(claude) = find_program(&options.implementer.harness) else {
+    let builder = orq_agents::harness_program(&options.implementer.harness);
+    let Some(claude) = find_program(builder) else {
         return stopped(
             Ending::Failed,
             harness_missing(&options.implementer.harness),
@@ -4939,7 +4945,7 @@ fn reviewer_agent(
     role: &str,
     model: &ResolvedModel,
 ) -> Result<orq_orchestrator::ReviewerAgent, String> {
-    let program = find_program(&model.harness)
+    let program = find_program(orq_agents::harness_program(&model.harness))
         .ok_or_else(|| format!("the {role} {} is not on PATH", model.harness))?;
     if let Some(refused) = sandbox_refuses(role, &program) {
         return Err(refused);

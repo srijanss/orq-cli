@@ -643,6 +643,7 @@ name = "orq-orchestrator"
 version = "0.139.0"
 dependencies = [
  "libc",
+ "orq-agents",
  "orq-core",
  "orq-git",
  "orq-test-support",

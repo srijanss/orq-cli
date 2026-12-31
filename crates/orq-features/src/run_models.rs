@@ -52,6 +52,11 @@ pub enum RunModelsError {
         harness: String,
         model: String,
     },
+    /// The reviewer's profile names an agent that only builds.
+    ReviewerOnlyBuilds {
+        harness: String,
+        model: String,
+    },
     ReviewerNotAllowed {
         model: String,
         allowed: Vec<String>,
@@ -77,6 +82,10 @@ impl std::fmt::Display for RunModelsError {
             RunModelsError::ImplementerHarnessUnknown { harness, model } => write!(
                 f,
                 "the implementer model {model} uses the unknown harness {harness:?}; use claude or pi"
+            ),
+            RunModelsError::ReviewerOnlyBuilds { harness, model } => write!(
+                f,
+                "the reviewer model {model} runs on {harness}, which only builds; pick another reviewer"
             ),
             RunModelsError::ReviewerNotAllowed { model, allowed } => write!(
                 f,
@@ -214,6 +223,12 @@ pub fn resolve_project_run_models(
     } else {
         role_fallback(profiles, reviewer_config, AgentRole::Reviewer)?.0
     };
+    if orq_agents::only_builds(&reviewer.harness) {
+        return Err(RunModelsError::ReviewerOnlyBuilds {
+            harness: reviewer.harness,
+            model: reviewer.model,
+        });
+    }
     if let Some(allowed) = &reviewer_config.allowed_models {
         if !allowed.contains(&reviewer.model) {
             return Err(RunModelsError::ReviewerNotAllowed {

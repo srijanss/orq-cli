@@ -28,6 +28,7 @@ mod accept_log;
 mod accept_merge_local;
 mod accept_run;
 mod accept_run_tests_step;
+mod acp_session;
 mod agy_review;
 mod backup_reviewer;
 mod ci_failing_job_logs;

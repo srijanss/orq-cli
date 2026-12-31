@@ -1,0 +1,68 @@
+# Adding an agent
+
+A coding agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) can build orq's
+features. It needs one description, an `AgentPlugin` in `PLUGINS` in `crates/orq-agents/src/lib.rs`, and no other
+change in orq. Descriptions are part of orq's code: none is read from a file or a project, because a description
+decides what may run on this machine.
+
+A plug-in only builds: it cannot be a run's reviewer, give the second look at a delivery review or advise on a
+stopped run. claude and pi are not plug-ins and stay as they are.
+
+## What to fill in
+
+| Field | What it says |
+| --- | --- |
+| `name` | The harness name that profiles and settings use. Not `claude`, `pi` or `agy`, which orq already knows. |
+| `program` | The program to find on `PATH`. |
+| `start` | The arguments that make it speak ACP on its stdin and stdout. `{model}` and `{thinking}` stand for the run's choice. Leave them out when the agent takes them in the session; orq sets them there. |
+| `thinking_levels` | The levels it takes, lowest first, as the agent itself names them. |
+| `list_models` | The arguments that make it print its models. |
+| `offered_models` | Which of the printed models orq offers. |
+| `tokens` | The token counts in an answer to `session/prompt`. `protocol_tokens` reads the protocol's own `usage`. |
+| `tokens_are_totals` | Whether each answer counts the whole session so far, and not only its own turn. |
+| `quota_errors` | Texts, in lower case, in its error when the quota is used up. |
+| `sign_in_errors` | The same when nobody is signed in. |
+| `passing_errors` | The same for an error that goes away when the request is sent again. orq tries three more times. |
+
+`crates/orq-agents/tests/agents/plugins.rs` shows how a description is tested. Add a test for what is the agent's
+own: which models it offers and how its counts are read.
+
+## What orq does with it
+
+- It starts the program in the run's worktree, with the run's environment and that of the project's Claude settings.
+  Claude's own variables (`ANTHROPIC_*`, `CLAUDE_CODE_*`) in those settings are left out.
+- It gives the session the MCP servers of `.mcp.json` that the project's settings approve. A server the agent cannot
+  connect to is left out, and the log says so.
+- It answers each permission request from the rules of the run's Claude settings: allowed and refused commands, and
+  edits only inside the worktree. It then asks the project's `PreToolUse` hooks, the TDD edit guard among them.
+  Other hooks, `PostToolUse` for example, are not run. What no rule allows is refused, and orq only ever allows or
+  refuses once.
+- When a turn ends because of a refusal, it tells the agent what was refused and to go on. After three such turns in
+  a row without progress, the run stops.
+- When the agent runs a command or changes a file without asking, the session ends and the run stops.
+
+An allowed command can do what the project's scripts can do. There is no lock around the agent.
+
+## What to try with the real agent
+
+orq's own tests use a small stand-in, so the first run with the real agent shows what they cannot. Sign in to the
+agent, make a throwaway project with one small feature, add a profile for the agent, and start a run:
+
+```
+orq run <feature> --implementer <profile>
+```
+
+Then read the run's log, and check that:
+
+1. The agent asks before every command, file change, MCP call and read outside the worktree. If it does not, look for
+   its setting that makes it ask, and put that in `start`. Without it every run stops at the first action.
+2. A request names what it is about: the command line, or the file's path. orq refuses what it cannot read, and the
+   log shows what that was.
+3. The model and thinking level are the ones you chose. A model or level the agent does not offer stops the run and
+   lists the ones it does.
+4. A refused command does not end the build. Ask for one in the feature's description, `git push` for example.
+5. The project's MCP servers are used, and their calls are allowed as in a Claude session.
+6. The token counts on the run's page are close to what the agent itself says.
+7. Signed out, the run stops and says to sign in. Do the same for a used-up quota when you meet one, and copy the
+   exact words into the description.
+8. Stopping the run from its page ends the agent and everything it started.
