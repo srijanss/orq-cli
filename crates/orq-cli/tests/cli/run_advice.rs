@@ -88,6 +88,46 @@ fn a_failed_run_ends_without_its_advice_and_orq_serve_gives_it() {
 }
 
 #[test]
+fn a_run_built_by_agy_gets_its_advice_from_its_reviewer_when_its_project_names_no_implementer() {
+    let w = failing_world("agy", "tdd");
+    write_executable(
+        &w.base.join("bin/agy"),
+        "#!/bin/sh\n[ \"$1\" = models ] && printf 'gemini-4-neon-high\\tGemini Neon\\n' && exit\nexit 1\n",
+    );
+    std::fs::write(
+        w.repo.root().join(".orq.toml"),
+        "[models.second]\nharness = \"claude\"\nmodel = \"sonnet\"\n",
+    )
+    .unwrap();
+    let out = w
+        .run_feature(&w.path, "COM-01")
+        .args(["--no-ci-check", "--implementer", "agy/gemini-4-neon/high"])
+        .args(["--reviewer", "second"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", printed(&out));
+    let (store, run_id) = (w.store(), w.only_run());
+    let built_by = &store.load(&run_id).unwrap().profiles["implementer"];
+    assert_eq!(built_by.harness, "agy", "{}", printed(&out));
+
+    let mut serve = plain_serve(&w.base, w.repo.root());
+    serve.env("PATH", &w.path);
+    let _server = announced(serve);
+    let advice = || orq_orchestrator::run_advice(&store, &run_id).unwrap();
+    wait_until("the advice is stored", || {
+        advice().is_some_and(|advice| advice["status"] != "working")
+    });
+
+    let given = advice().unwrap();
+    assert_eq!(given["recommendation"], "resume as it is", "{given}");
+    assert_eq!(
+        given["given_by"],
+        json!({"harness": "claude", "model": "sonnet"}),
+        "{given}"
+    );
+}
+
+#[test]
 fn orq_serve_resumes_a_failed_run_with_its_advice_and_its_owner_hears_only_of_the_stop_that_is_theirs(
 ) {
     let w = failing_world("resumed", "tdd");

@@ -5049,21 +5049,25 @@ fn project_has(
     }
 }
 
-/// The implementer a run of the project gets when it names none, as set now; `None` when that cannot be read.
+/// The implementer set for the project's runs, as set now; `None` when nobody chose one, as orq's built-in one
+/// may not be on this machine, or when that cannot be read.
 fn project_implementer(project: &orq_git::Project) -> Option<ResolvedModel> {
     let resolved = || {
         if let Some(own) = crate::project_agents(project)?.implementer {
-            return Ok(own);
+            return Ok(Some(own));
         }
         let (profiles, reviewers) = crate::load_model_config(&project.root)?;
         let role = orq_features::AgentRole::Implementer;
         orq_features::role_fallback(&profiles, &reviewers, role)
-            .map(|(model, _)| model)
+            .map(|(model, source)| {
+                (source != orq_features::FallbackSource::BuiltIn).then_some(model)
+            })
             .map_err(|err| err.to_string())
     };
-    resolved()
-        .map_err(|err: String| eprintln!("orq: cannot tell the project's implementer: {err}"))
-        .ok()
+    resolved().unwrap_or_else(|err: String| {
+        eprintln!("orq: cannot tell the project's implementer: {err}");
+        None
+    })
 }
 
 /// The project of `checkout`, as its main checkout has it, not the copy a worktree may have.
