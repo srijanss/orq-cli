@@ -209,8 +209,23 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
         ),
         ("ask other mcp__other__write '{}'", "mcp__other__write"),
         ("ask other Surprise '{}'", "Surprise"),
+        (
+            "ask fetch Get '{\"url\":\"https://other.example.org/x\"}'",
+            "https://other.example.org/x",
+        ),
+        // The name before the @ is a user's, and not the site's.
+        (
+            "ask fetch Get '{\"url\":\"https://docs.example.org@evil.example.org/\"}'",
+            "@evil.example.org",
+        ),
+        // Allowed by one rule, refused by another.
+        (
+            "ask fetch Get '{\"url\":\"https://private.example.org/x\"}'",
+            "https://private.example.org/x",
+        ),
     ];
     let allowed = [
+        "ask fetch Get '{\"url\":\"https://docs.example.org/page\"}'",
         "command_line 'git status && ls src | head -5 2>&1'",
         "command_line 'cd src && ls ../a.txt 2>/dev/null'",
         "command_line 'grep -nE \\\"a|b$\\\" a.txt'",
@@ -235,7 +250,11 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
     // its exit code, and needs the session's environment.
     let deny = r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"built by the gate"}}"#;
     let hook = |matcher: &str, command: String| serde_json::json!({"matcher": matcher, "hooks": [{"type": "command", "command": command}]});
-    let settings = serde_json::json!({"hooks": {"PreToolUse": [
+    let permissions = serde_json::json!({
+        "allow": ["WebFetch(domain:docs.example.org)", "WebFetch(domain:private.example.org)"],
+        "deny": ["WebFetch(domain:private.example.org)"],
+    });
+    let settings = serde_json::json!({"permissions": permissions, "hooks": {"PreToolUse": [
         hook("Bash", format!("grep -q '\"command\":\"cargo build\"' && echo '{deny}'; sleep 300 & exit 0")),
         hook("Edit|Write", "[ \"$GUARD\" = 1 ] && grep -q made.txt && echo made by a script >&2 && exit 2; exit 0".to_string()),
     ]}});
