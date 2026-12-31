@@ -711,7 +711,7 @@ impl Talk {
             self.show(&mut call, &action);
             self.show_result(&call, &action, &status);
         }
-        if did && self.had_to_ask(&call, &action) {
+        if did && self.had_to_ask(&mut call, &action) {
             result = Err(Stop::Problem(format!(
                 "{} did this without asking{}, so orq ended the session: {} {}. Look at what it did in the \
                  worktree, then resume the run, also with another implementer",
@@ -726,17 +726,29 @@ impl Talk {
     }
 
     /// Whether `action`, which `call` did, is one the agent had to ask for and orq did not allow it.
-    fn had_to_ask(&self, call: &Call, action: &Action) -> bool {
+    fn had_to_ask(&self, call: &mut Call, action: &Action) -> bool {
+        if call.refused {
+            return true;
+        }
         if call.allowed.as_ref().is_some_and(|it| it.covers(action)) {
             return false;
         }
-        match (action, &self.place.rules) {
-            (Action::Command { .. } | Action::Change { .. }, _) => true,
-            (Action::Think | Action::Unknown(_), _) => false,
-            (_, rules) => !rules
-                .as_ref()
-                .is_ok_and(|rules| rules.allows(action).is_ok()),
+        let allowed = match (action, &self.place.rules) {
+            (Action::Think | Action::Unknown(_), _) => return false,
+            (Action::Command { .. } | Action::Change { .. }, _) | (_, Err(_)) => false,
+            // The project's hooks are not asked about a read, which needs no asking in the worktree.
+            (Action::Read { .. }, Ok(rules)) => rules.allows(action).is_ok(),
+            // A session being ended has no answer of the hooks', and ends for that reason.
+            (_, Ok(rules)) => {
+                rules.decide(action, &self.session, &self.stop).is_ok()
+                    || self.stop.load(Ordering::SeqCst)
+            }
+        };
+        // Its next update asks the hooks no second time.
+        if allowed {
+            call.allowed = Some(action.clone());
         }
+        !allowed
     }
 
     /// Answers a request for permission: allowed once or refused once, never more.

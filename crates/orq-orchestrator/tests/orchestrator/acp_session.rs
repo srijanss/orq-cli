@@ -271,13 +271,26 @@ fn an_action_the_agent_did_without_asking_stops_the_run() {
             "outside/notes",
         ),
         ("did other mcp__other__write '{}' completed", "mcp__other__write"),
+        // The rules allow it, and a hook of the project refuses it.
+        (
+            "did other mcp__project-mcp__refresh_index '{}' completed",
+            "mcp__project-mcp__refresh_index",
+        ),
+        ("ask other Surprise '{}'; status completed", "Surprise"),
     ];
+    let hooks = serde_json::json!({"hooks": {"PreToolUse": [{
+        "matcher": "mcp__project-mcp__refresh_index",
+        "hooks": [{"type": "command", "command": "exit 2"}],
+    }]}});
     for (at, (does, named)) in cases.into_iter().enumerate() {
-        // A read in the worktree needs no asking.
+        // A read in the worktree needs no asking, nor does a tool the rules allow.
         let turns = format!(
-            "did read Read '{{\"path\":\"src/lib.rs\"}}' completed\n{does}\nsay 'And on'\nend_turn"
+            "did read Read '{{\"path\":\"src/lib.rs\"}}' completed\n\
+             did other mcp__project-mcp__find_symbol '{{}}' completed\n\
+             {does}\nsay 'And on'\nend_turn"
         );
         let s = session(&format!("unasked-{at}"), before, &turns);
+        fs::write(s.run.cwd.join(".claude/settings.json"), hooks.to_string()).unwrap();
 
         let reason = stopped(&s);
 
