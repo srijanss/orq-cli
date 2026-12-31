@@ -139,16 +139,17 @@ fn home() -> PathBuf {
 }
 
 /// The path `text` names in `cwd`. A tool of the agent's may read a leading `~` as a shell does, as a home
-/// folder.
+/// folder. One orq cannot be sure of, another user's or one below a home that is not known, stays as it is
+/// written: a relative path, which [`Rules::real`] refuses.
 fn path_in(cwd: &Path, text: &str) -> PathBuf {
     let Some(named) = text.strip_prefix('~') else {
         return cwd.join(text);
     };
     let (user, rest) = named.split_once('/').unwrap_or((named, ""));
-    let home = match user {
-        "" => home(),
-        user => home().with_file_name(user),
-    };
+    let home = home();
+    if !user.is_empty() || !home.is_absolute() {
+        return PathBuf::from(text);
+    }
     // A second `/` would begin a new path.
     home.join(rest.trim_start_matches('/'))
 }
@@ -682,7 +683,15 @@ impl Rules {
         }
     }
 
+    /// Where `path` really leads. A relative one is refused: every path is made absolute but one in a home
+    /// folder that is not known.
     fn real(&self, path: &Path) -> Result<PathBuf, String> {
+        if !path.is_absolute() {
+            return Err(format!(
+                "it names a home folder orq cannot be sure of: {}",
+                path.display()
+            ));
+        }
         real_path(path)
             .ok_or_else(|| format!("{} goes through a link that leads nowhere", path.display()))
     }

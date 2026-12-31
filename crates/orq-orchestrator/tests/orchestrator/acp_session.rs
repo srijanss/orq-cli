@@ -9,7 +9,7 @@ use orq_orchestrator::{
     run_implement_stage_within, write_run_permissions, ImplementOutcome, ImplementSession,
     StoreError,
 };
-use orq_test_support::write_acp_agent;
+use orq_test_support::{in_own_process_with_env, write_acp_agent};
 
 use crate::implement_exit_marker::killed_soon;
 use crate::support::{implement_run, init_repo, payloads, ImplementRun};
@@ -191,7 +191,7 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
         ),
         (
             "ask read Read '{\"path\":\"~other/notes.txt\"}'",
-            "/other/notes.txt",
+            "a home folder orq cannot be sure of: ~other/notes.txt",
         ),
         ("edit '~/new.txt' x", "/new.txt is outside"),
         (
@@ -276,6 +276,48 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
         fs::read_to_string(s.run.root.join("outside/notes")).unwrap(),
         "private\n"
     );
+}
+
+#[test]
+fn a_home_folder_orq_cannot_be_sure_of_is_refused_also_when_a_guess_leads_into_the_worktree() {
+    let name = "acp_session::a_home_folder_orq_cannot_be_sure_of_is_refused_also_when_a_guess_leads_into_the_worktree";
+    if in_own_process_with_env(name, &[]) {
+        return;
+    }
+    // What HOME is, and what the agent names: a user called as the worktree beside it, or the worktree's own
+    // path below a home folder that is not known.
+    let cases = [
+        ("beside", "~worktree"),
+        ("unset", "~$PWD"),
+        ("relative", "~$PWD"),
+    ];
+    for (tag, named) in cases {
+        let turns = format!(
+            "[ $turn = 1 ] || {{ end_turn; return; }}\n\
+             named=\"{named}\"\n\
+             ask read Read \"{{\\\"path\\\":\\\"$named/notes\\\"}}\"\n\
+             ask search Find \"{{\\\"pattern\\\":\\\"$named/*\\\"}}\"\n\
+             ask execute Run \"{{\\\"command\\\":\\\"ls\\\",\\\"cwd\\\":\\\"$named\\\"}}\"\n\
+             edit \"$named/new.txt\" x\n\
+             command_line \"cat $named/notes\"\n\
+             end_turn"
+        );
+        let s = session(&format!("home-{tag}"), "", &turns);
+        fs::write(s.run.cwd.join("notes"), "x\n").unwrap();
+        // Only this test runs in this process.
+        match tag {
+            "beside" => std::env::set_var("HOME", s.run.root.join("home")),
+            "unset" => std::env::remove_var("HOME"),
+            _ => std::env::set_var("HOME", "."),
+        }
+
+        let outcome = s.start();
+
+        let log = s.log();
+        assert!(outcome.unwrap().success, "{tag}: {log}");
+        let refused = |line: &&str| line.contains(" refused ") && line.contains("home folder");
+        assert_eq!(log.lines().filter(refused).count(), 5, "{tag}: {log}");
+    }
 }
 
 #[test]
