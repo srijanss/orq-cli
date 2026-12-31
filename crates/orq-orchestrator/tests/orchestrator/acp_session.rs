@@ -24,6 +24,16 @@ pub(crate) struct Session {
 /// A run in a worktree with the permissions orq gives a session, `touch built` among them, whose agent does
 /// `turns` (see [`write_acp_agent`]).
 pub(crate) fn session(tag: &str, before: &str, turns: &str) -> Session {
+    session_on(("orq-stand-in", "large"), tag, before, turns)
+}
+
+/// The same with the plug-in and its model named.
+pub(crate) fn session_on(
+    (harness, model): (&str, &str),
+    tag: &str,
+    before: &str,
+    turns: &str,
+) -> Session {
     let run = implement_run("orq-acp-session", tag);
     // Only a repository's settings are written: orq keeps them out of its commits.
     init_repo(&run.cwd);
@@ -35,11 +45,11 @@ pub(crate) fn session(tag: &str, before: &str, turns: &str) -> Session {
     let agent = run.root.join("agent");
     write_acp_agent(&agent, before, turns);
     let implementer = ModelSpec {
-        harness: "orq-stand-in".to_string(),
-        model: "large".to_string(),
+        harness: harness.to_string(),
+        model: model.to_string(),
         thinking: Some("high".to_string()),
     };
-    let args = adapter_for("orq-stand-in")
+    let args = adapter_for(harness)
         .unwrap()
         .fix_argv(&FixRequest {
             implementer,
@@ -179,6 +189,16 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
             "edit \"$PWD/.claude/settings.json\" x",
             "/.claude/settings.json",
         ),
+        // What agy takes its rules, servers and hooks from in a project.
+        (
+            "edit \"$PWD/.gemini/settings.json\" x",
+            "/.gemini/settings.json",
+        ),
+        ("edit \"$PWD/.agents/hooks.json\" x", "/.agents/hooks.json"),
+        (
+            "edit \"$PWD/.agents/mcp_config.json\" x",
+            "/.agents/mcp_config.json",
+        ),
         ("edit \"$PWD/made.txt\" x", "made.txt: made by a script"),
         (
             "ask read Read '{\"path\":\"../outside/notes\"}'",
@@ -232,6 +252,7 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
         "ask execute Run '{\"command\":\"git\",\"args\":[\"log\",\"--format=%h %s\"]}'",
         "ask other mcp__project-mcp__find_symbol '{\"query\":\"x\"}'",
         "edit \"$PWD/src/b.txt\" b",
+        "edit \"$PWD/.agents/skills/one.md\" b",
         "command_line 'touch built'",
     ];
     let turns: Vec<&str> = refused.iter().map(|(asked, _)| *asked).collect();
@@ -242,6 +263,7 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
     );
     let (cwd, outside) = (&s.run.cwd, s.run.root.join("outside"));
     fs::create_dir_all(cwd.join("src")).unwrap();
+    fs::create_dir_all(cwd.join(".agents/skills")).unwrap();
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("notes"), "private\n").unwrap();
     fs::write(cwd.join(".env"), "KEY=1\n").unwrap();
@@ -697,6 +719,120 @@ fn an_error_that_passes_is_tried_again() {
 
     assert!(outcome.unwrap().success, "{}", s.log());
     assert_eq!(prompts(&s.sent()).len(), 3, "{}", s.sent());
+}
+
+#[test]
+fn agys_passing_404_is_tried_again_also_when_only_the_errors_code_or_data_says_so() {
+    let mut s = session_on(
+        ("agy", "gemini-4-neon"),
+        "agy-404",
+        "",
+        "case $turn in\n\
+         1) fail 404 'Something went wrong';;\n\
+         2) send \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"error\\\":{\\\"code\\\":-32603,\\\"message\\\":\\\"Internal error\\\",\\\"data\\\":{\\\"status\\\":\\\"NOT_FOUND\\\"}}}\";;\n\
+         *) end_turn;;\n\
+         esac",
+    );
+    s.env = vec![("ORQ_TEST_ACP_RETRY_MS".to_string(), "10".to_string())];
+
+    let outcome = s.start();
+
+    let log = s.log();
+    assert!(outcome.is_ok_and(|it| it.success), "{log}");
+    assert_eq!(prompts(&s.sent()).len(), 3, "{log}");
+}
+
+#[test]
+fn agy_is_signed_in_but_does_not_get_the_persons_own_rules_servers_hooks_and_plugins() {
+    let mut s = session_on(
+        ("agy", "gemini-4-neon"),
+        "agy-home",
+        "{ cd \"$HOME\" && find -L . -type f; } > \"$0.files\"\n\
+         cat \"$HOME/.gemini/antigravity-cli/settings.json\" > \"$0.settings\"\n\
+         echo \"$SSH_CONNECTION\" > \"$0.connection\"\n\
+         echo later > \"$HOME/.gemini/antigravity-cli/conversations/new\"\n\
+         cd / || exit 1",
+        "end_turn",
+    );
+    let home = s.run.root.join("home");
+    let kept = [
+        ".gitconfig",
+        ".gemini/GEMINI.md",
+        ".gemini/oauth_creds.json",
+        ".gemini/antigravity-cli/conversations/first",
+        ".gemini/config/skills/one/SKILL.md",
+    ];
+    let own = [
+        ".gemini/settings.json",
+        ".gemini/mcp_config.json",
+        ".gemini/antigravity/mcp_config.json",
+        ".gemini/antigravity-cli/hooks.json",
+        ".gemini/antigravity-cli/plugins/one/plugin.json",
+        ".gemini/config/mcp_config.json",
+        ".gemini/config/hooks.json",
+    ];
+    let settings = ".gemini/antigravity-cli/settings.json";
+    let theirs = r#"{"permissions":{"allow":["command(*)"]},"mode":"approves-by-itself"}"#;
+    for name in kept.iter().chain(&own).chain([&settings]) {
+        let path = home.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, theirs).unwrap();
+    }
+    let declared = serde_json::json!({"mcpServers": {"tests": {"command": "sh"}}});
+    fs::write(s.run.cwd.join(".mcp.json"), declared.to_string()).unwrap();
+    let approved = serde_json::json!({"enableAllProjectMcpServers": true});
+    fs::write(
+        s.run.cwd.join(".claude/settings.json"),
+        approved.to_string(),
+    )
+    .unwrap();
+    let home_text = home.to_str().unwrap().to_string();
+    s.env = vec![("HOME".to_string(), home_text.clone())];
+
+    let outcome = s.start();
+
+    let log = s.log();
+    assert!(outcome.is_ok_and(|it| it.success), "{log}");
+    let seen = |what: &str| {
+        fs::read_to_string(format!("{}.{what}", s.agent.display())).unwrap_or_default()
+    };
+    let files = seen("files");
+    let has = |name: &str| files.lines().any(|line| line == format!("./{name}"));
+    for name in kept.iter().chain([&settings]) {
+        assert!(has(name), "{name}: {files}");
+    }
+    for name in own {
+        assert!(!has(name), "{name}: {files}");
+    }
+    let given: serde_json::Value = serde_json::from_str(&seen("settings")).unwrap();
+    assert_eq!(given["permissions"]["allow"], serde_json::json!([]));
+    assert_eq!(given["mode"], serde_json::Value::Null);
+    // It looks for its sign-in in its files only in an SSH session.
+    assert!(!seen("connection").trim().is_empty());
+    // What the servers of the project keep is in the person's real home folder.
+    let asked = s.sent();
+    let asked = asked.lines().find(|line| line.contains("session/new"));
+    let asked: serde_json::Value = serde_json::from_str(asked.unwrap()).unwrap();
+    assert_eq!(
+        asked["params"]["mcpServers"][0]["env"],
+        serde_json::json!([{"name": "HOME", "value": home_text}])
+    );
+    // The folder made for the session is gone, and what the person has is as it was, with what agy added.
+    let left: Vec<_> = fs::read_dir(s.run.root.join("state/runs/run-1"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    for name in kept.iter().chain(&own).chain([&settings]) {
+        assert_eq!(
+            fs::read_to_string(home.join(name)).unwrap(),
+            theirs,
+            "{name}"
+        );
+    }
+    let added = home.join(".gemini/antigravity-cli/conversations/new");
+    assert_eq!(fs::read_to_string(added).unwrap(), "later\n");
 }
 
 #[test]

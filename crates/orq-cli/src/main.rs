@@ -232,14 +232,20 @@ fn list_pi_models(program: &Path, timeout: std::time::Duration) -> Vec<String> {
 
 /// The output of `pi --list-models`, as [`list_pi_models`] runs it; `None` when it cannot be listed.
 fn pi_model_listing(program: &Path, timeout: std::time::Duration) -> Option<String> {
-    model_listing(program, &["--list-models"], timeout)
+    model_listing(program, &["--list-models"], &[], timeout)
 }
 
 /// What `program` prints when it is run with `args` to list its models; `None` when it cannot be listed.
-fn model_listing(program: &Path, args: &[&str], timeout: std::time::Duration) -> Option<String> {
+fn model_listing(
+    program: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: std::time::Duration,
+) -> Option<String> {
     const CAP: u64 = 256 * 1024;
     let Ok(mut child) = std::process::Command::new(program)
         .args(args)
+        .envs(env.iter().copied())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -277,16 +283,18 @@ fn model_listing(program: &Path, args: &[&str], timeout: std::time::Duration) ->
     Some(String::from_utf8_lossy(&output).into_owned())
 }
 
-/// The executable for `harness`: a bare name found on PATH, never a path.
 /// The harnesses `find` locates and the models each offers: claude lists no models, so its
-/// aliases are offered (haiku for Draft with orq's default); pi and agy are asked for their lists.
+/// aliases are offered (haiku for Draft with orq's default); the others are asked for their lists. agy is
+/// asked once for each role, as it reviews in its lock and builds without it.
 /// One without models can't be chosen and is asked again after a minute: pi that gave no list, or agy
-/// where its lock doesn't work. The web chooses from this.
-fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<String>)> {
+/// as the reviewer where its lock doesn't work. The web chooses from this.
+fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<orq_remote::projects::AgentOption> {
+    use orq_features::AgentRole;
+    use orq_remote::projects::AgentOption;
     let mut options = Vec::new();
     if find("claude").is_some() {
-        options.push((
-            "claude".to_string(),
+        options.push(AgentOption::new(
+            "claude",
             vec![
                 "opus".to_string(),
                 "sonnet".to_string(),
@@ -295,7 +303,8 @@ fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<Str
         ));
     }
     if let Some(program) = find("pi") {
-        options.push(("pi".to_string(), list_pi_models(&program, PI_LISTING_WAIT)));
+        let models = list_pi_models(&program, PI_LISTING_WAIT);
+        options.push(AgentOption::new("pi", models));
     }
     if let Some(program) = find("agy") {
         let models = match pipeline::sandbox_refuses("reviewer", &program) {
@@ -306,7 +315,7 @@ fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<Str
             eprintln!("orq: agy is not offered as a reviewer: {}", printable(&why));
             Vec::new()
         });
-        options.push(("agy".to_string(), models));
+        options.push(AgentOption::new("agy", models).only(AgentRole::Reviewer));
     }
     for plugin in orq_agents::plugins() {
         let Some(program) = find(plugin.program) else {
@@ -314,14 +323,16 @@ fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<Str
         };
         let printed = match pipeline::sandbox_refuses("implementer", &program) {
             Some(_) => None,
-            None => model_listing(&program, plugin.list_models, PI_LISTING_WAIT),
+            None => model_listing(&program, plugin.list_models, plugin.env, PI_LISTING_WAIT),
         };
         let models = printed.map(|printed| (plugin.offered_models)(&printed));
-        options.push((plugin.name.to_string(), models.unwrap_or_default()));
+        let option = AgentOption::new(plugin.name, models.unwrap_or_default());
+        options.push(option.only(AgentRole::Implementer));
     }
     options
 }
 
+/// The executable for `harness`: a bare name found on PATH, never a path.
 fn find_program(harness: &str) -> Option<PathBuf> {
     if harness.is_empty() || harness.contains('/') {
         return None;
@@ -407,6 +418,9 @@ fn path_str(path: &Path) -> Option<&str> {
 
 #[cfg(test)]
 mod launch_tests {
+    use orq_features::AgentRole;
+    use orq_remote::projects::AgentOption;
+
     #[test]
     fn pi_models_table_becomes_provider_slash_model_profiles() {
         let table = "provider  model  context  max-out  thinking  images\n\
@@ -502,15 +516,15 @@ mod launch_tests {
         assert_eq!(
             options,
             vec![
-                (
-                    "claude".to_string(),
+                AgentOption::new(
+                    "claude",
                     vec![
                         "opus".to_string(),
                         "sonnet".to_string(),
                         "haiku".to_string()
                     ]
                 ),
-                ("pi".to_string(), vec!["openai/gpt-6-astra".to_string()])
+                AgentOption::new("pi", vec!["openai/gpt-6-astra".to_string()])
             ]
         );
         assert!(super::agent_options(&|_: &str| None).is_empty());
@@ -529,22 +543,24 @@ mod launch_tests {
 
         assert_eq!(
             super::agent_options(&find),
-            [(
-                "orq-stand-in".to_string(),
+            [AgentOption::new(
+                "orq-stand-in",
                 vec!["large".to_string(), "small".to_string()]
             )]
         );
     }
 
+    /// It lists a Claude model too, which orq does not offer.
     #[test]
-    fn agent_options_offer_agy_with_its_models_only_where_its_lock_works() {
-        let name = "agent_options_offer_agy_with_its_models_only_where_its_lock_works";
+    fn agent_options_offer_agy_to_build_and_only_where_its_lock_works_to_review() {
+        let name = "agent_options_offer_agy_to_build_and_only_where_its_lock_works_to_review";
         let base = orq_test_support::process_temp_dir().join("offered-agy");
         let (bin, home) = (base.join("bin"), base.join("home"));
         let path = std::env::var("PATH").unwrap();
         let path = format!("{}:{path}", bin.display());
-        let env: [(&str, &std::ffi::OsStr); 7] = [
+        let env: [(&str, &std::ffi::OsStr); 8] = [
             ("ORQ_TEST_SANDBOX", "1".as_ref()),
+            ("SSH_CONNECTION", "".as_ref()),
             ("HOME", home.as_ref()),
             ("PATH", path.as_ref()),
             ("XDG_CACHE_HOME", "".as_ref()),
@@ -563,9 +579,20 @@ mod launch_tests {
             let text = format!("#!/bin/sh\n{script}\n");
             orq_test_support::write_executable(&bin.join(name), &text);
         };
-        program("agy", "exit 1");
+        // Outside the lock it finds its sign-in only in an SSH session.
+        program(
+            "agy",
+            "[ \"$*\" = models ] && [ -n \"$SSH_CONNECTION\" ] || exit 1\n\
+             printf 'gemini-4-neon-%s\\tGemini Neon\\n' low medium high\n\
+             printf 'claude-sonnet-5-%s\\tClaude Sonnet\\n' low medium high",
+        );
         program("systemctl", "echo ActiveState=inactive");
         let find = |name: &str| (name == "agy").then(|| bin.join("agy"));
+        let option = |role: AgentRole, models: &[&str]| {
+            let models = models.iter().map(|model| model.to_string()).collect();
+            AgentOption::new("agy", models).only(role)
+        };
+        let building = option(AgentRole::Implementer, &["gemini-4-neon"]);
 
         program(
             "systemd-run",
@@ -574,17 +601,14 @@ mod launch_tests {
              printf 'gemini-helium-%s\\tGemini Helium\\n' low medium high\n\
              printf 'gemini-4-carbon-%s\\tGemini Carbon\\n' low medium high",
         );
-        let models = ["gemini-helium", "gemini-4-carbon"].map(str::to_string);
-        assert_eq!(
-            super::agent_options(&find),
-            [("agy".to_string(), models.to_vec())]
-        );
+        let reviewing = option(AgentRole::Reviewer, &["gemini-helium", "gemini-4-carbon"]);
+        assert_eq!(super::agent_options(&find), [reviewing, building.clone()]);
 
         program("systemd-run", "echo 'no user systemd here' >&2; exit 1");
-        // Without models it is not offered, and it is asked again the next time.
+        // Without models it is not offered to review, and it is asked again the next time.
         assert_eq!(
             super::agent_options(&find),
-            [("agy".to_string(), Vec::new())]
+            [option(AgentRole::Reviewer, &[]), building]
         );
     }
 

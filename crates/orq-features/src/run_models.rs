@@ -4,7 +4,7 @@
 //! `--reviewer` flag, then the project's own reviewer, then `.tdd-config.json`
 //! `reviewers.default`, then `[roles].reviewer`, then this machine's
 //! `[reviewer]`, then a built-in. `reviewers.allowedModels` overrides
-//! every source, and the implementer must run on the claude harness.
+//! every source, and the implementer must run on an agent orq builds with.
 
 use crate::model_profiles::{ModelProfile, ModelProfiles, ModelProfilesError};
 use crate::profiles::{AgentProfile, AgentRole};
@@ -52,6 +52,10 @@ pub enum RunModelsError {
         harness: String,
         model: String,
     },
+    /// The implementer's agent does not build with this model, such as `agy` with one that is not Google's.
+    ImplementerModelRefused {
+        reason: String,
+    },
     /// The reviewer's profile names an agent that only builds.
     ReviewerOnlyBuilds {
         harness: String,
@@ -71,18 +75,13 @@ impl std::fmt::Display for RunModelsError {
             RunModelsError::UnknownProfile { role, name } => {
                 write!(f, "the {role} profile {name:?} is not defined in the model profiles")
             }
-            RunModelsError::ImplementerHarnessUnknown { harness, model }
-                if orq_agents::only_reviews(harness) =>
-            {
-                write!(
-                    f,
-                    "the implementer model {model} runs on {harness}, which only reviews; use claude or pi"
-                )
-            }
             RunModelsError::ImplementerHarnessUnknown { harness, model } => write!(
                 f,
                 "the implementer model {model} uses the unknown harness {harness:?}; use claude or pi"
             ),
+            RunModelsError::ImplementerModelRefused { reason } => {
+                write!(f, "{reason}; pick another implementer")
+            }
             RunModelsError::ReviewerOnlyBuilds { harness, model } => write!(
                 f,
                 "the reviewer model {model} runs on {harness}, which only builds; pick another reviewer"
@@ -214,6 +213,10 @@ pub fn resolve_project_run_models(
             harness: implementer.harness,
             model: implementer.model,
         });
+    }
+    if let Some(reason) = orq_agents::plugin_model_refusal(&implementer.harness, &implementer.model)
+    {
+        return Err(RunModelsError::ImplementerModelRefused { reason });
     }
 
     let reviewer = if let Some(name) = selection.reviewer {

@@ -6,7 +6,7 @@ const textsOf = (list) => (Array.isArray(list) ? list.filter((name) => typeof na
 // Reads the profiles the launch picker offers: {reply} with at least one profile, or with none when
 // `startsRuns` and the server offers Project default, {signedOut} on a refused sign-in, or the reason to
 // show: none defined, not allowed, the server's error, or unreachable. A start names both agents, so it
-// needs a profile for the implementer; a switch names one, so one for the reviewer alone is enough.
+// needs a profile for each; a switch names one, so a profile for either role is enough.
 export async function readLaunchProfiles(control, startsRuns = false) {
   let text = "The model profiles could not be read.";
   try {
@@ -14,8 +14,15 @@ export async function readLaunchProfiles(control, startsRuns = false) {
     if (response.status === 401) return { signedOut: true, reply: null, text: "" };
     const body = await jsonOrNull(response);
     if (response.ok && body !== null && Array.isArray(body.profiles)) {
-      const reply = { ...body, profiles: textsOf(body.profiles), reviewer_profiles: textsOf(body.reviewer_profiles) };
-      const choice = reply.profiles.length > 0 || (startsRuns ? body.project_default === true : reply.reviewer_profiles.length > 0);
+      const reply = {
+        ...body,
+        profiles: textsOf(body.profiles),
+        implementer_profiles: textsOf(body.implementer_profiles),
+        reviewer_profiles: textsOf(body.reviewer_profiles),
+      };
+      const choice = startsRuns
+        ? body.project_default === true || namesBoth(reply)
+        : ["implementer", "reviewer"].some((role) => profilesFor(reply, role).length > 0);
       if (choice) return { signedOut: false, reply, text: "" };
       text = "No model profiles are defined.";
     } else if (response.status === 403) text = "Not allowed.";
@@ -26,9 +33,14 @@ export async function readLaunchProfiles(control, startsRuns = false) {
   return { signedOut: false, reply: null, text };
 }
 
-// The profiles `role` can have: the reviewer also has the ones that can only review.
+// The profiles `role` can have: the ones for every role, then the ones offered for this role alone.
 export function profilesFor(reply, role) {
-  return role === "reviewer" ? [...reply.profiles, ...reply.reviewer_profiles] : reply.profiles;
+  return [...reply.profiles, ...(role === "reviewer" ? reply.reviewer_profiles : reply.implementer_profiles)];
+}
+
+// Whether there is a profile for each role, as a start names both agents or neither.
+export function namesBoth(reply) {
+  return ["implementer", "reviewer"].every((role) => profilesFor(reply, role).length > 0);
 }
 
 // The role's default when the server names one it offers, else the first profile.

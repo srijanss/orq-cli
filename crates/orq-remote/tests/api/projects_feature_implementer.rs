@@ -77,8 +77,9 @@ fn a_project_implementer_is_the_default_and_a_partial_override_keeps_what_it_set
         .to_string(),
     )
     .unwrap();
+    use orq_remote::projects::AgentOption;
     let options: std::sync::Arc<orq_remote::projects::AgentOptionsSource> =
-        std::sync::Arc::new(|| vec![("claude".to_string(), vec!["sonnet".to_string()])]);
+        std::sync::Arc::new(|| vec![AgentOption::new("claude", vec!["sonnet".to_string()])]);
     let provider = StoreProjects::new(roots.clone(), scan.clone()).with_agent_options(options);
     let ask = |method: &str, path: &str, body: &[u8]| send(&roots, &provider, method, path, body);
     let saved = json!({

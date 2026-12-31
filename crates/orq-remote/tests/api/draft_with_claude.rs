@@ -171,19 +171,20 @@ fn agent_args(s: &Setup) -> Vec<String> {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &str) -> (u16, Value) {
+    use orq_remote::projects::AgentOption;
     let options: std::sync::Arc<orq_remote::projects::AgentOptionsSource> =
         std::sync::Arc::new(|| {
             vec![
-                (
-                    "claude".to_string(),
+                AgentOption::new(
+                    "claude",
                     vec![
                         "opus".to_string(),
                         "sonnet".to_string(),
                         "haiku".to_string(),
                     ],
                 ),
-                (
-                    "pi".to_string(),
+                AgentOption::new(
+                    "pi",
                     [
                         "openai/gpt-6.1-sol",
                         "deepseek/deepseek-chat",
@@ -194,7 +195,7 @@ fn send(s: &Setup, method: &str, path: &str, body: &str) -> (u16, Value) {
                     .map(String::from)
                     .to_vec(),
                 ),
-                ("codex".to_string(), vec!["gpt".to_string()]),
+                AgentOption::new("codex", vec!["gpt".to_string()]),
             ]
         });
     let mut provider = StoreProjects::new(s.roots.clone(), s.scan.clone())

@@ -382,6 +382,18 @@ fn is_protected(path: &Path) -> bool {
         ".claude" => names
             .next()
             .is_none_or(|name| !own.contains(&name.as_ref())),
+        // The skills and instructions there may be changed, but not what sets the agent's own rules.
+        ".agents" | ".agent" | "_agents" | "_agent" => names.next().is_none_or(|name| {
+            [
+                "settings.json",
+                "mcp_config.json",
+                "hooks.json",
+                "hooks",
+                "plugins",
+            ]
+            .contains(&name.as_ref())
+        }),
+        ".gemini" | ".antigravity" | ".antigravitycli" => true,
         ".git" | ".vscode" | ".idea" | ".husky" => true,
         ".gitconfig" | ".gitmodules" | ".mcp.json" | ".claude.json" | ".bashrc"
         | ".bash_profile" | ".profile" | ".zshrc" | ".zprofile" | ".zshenv" => true,

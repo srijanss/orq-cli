@@ -1,5 +1,4 @@
-//! `agy` (Google Antigravity) only reviews: the implement session is told to review with it, and no
-//! session is started on it.
+//! `agy` (Google Antigravity) as the reviewer: the implement session is told to review with it.
 
 use orq_agents::{adapter_for, AdapterError, ImplementRequest, ModelSpec};
 
@@ -56,5 +55,4 @@ fn a_session_is_told_to_review_with_agy_and_its_model_whose_name_can_have_spaces
         matches!(unsafe_name, Err(AdapterError::InvalidValue { .. })),
         "{unsafe_name:?}"
     );
-    assert!(adapter_for("agy").is_err());
 }

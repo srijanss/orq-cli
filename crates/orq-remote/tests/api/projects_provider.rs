@@ -9,7 +9,7 @@ use std::process::Command;
 use orq_core::remote_inbox::ProjectsProvider;
 use orq_core::store::Store;
 use orq_orchestrator::{RunRecord, RunStore};
-use orq_remote::projects::StoreProjects;
+use orq_remote::projects::{AgentOption, StoreProjects};
 
 fn entry<'a>(list: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
     list.as_array()
@@ -317,11 +317,8 @@ fn the_agent_options_come_from_the_source_given_found_once_and_none_without_one(
     let source = move || {
         counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         vec![
-            (
-                "claude".to_string(),
-                vec!["opus".to_string(), "sonnet".to_string()],
-            ),
-            ("pi".to_string(), vec!["gpt-5".to_string()]),
+            AgentOption::new("claude", vec!["opus".to_string(), "sonnet".to_string()]),
+            AgentOption::new("pi", vec!["gpt-5".to_string()]),
         ]
     };
     let with = StoreProjects::new(roots_under(&base), base.join("code"))
@@ -341,7 +338,7 @@ fn the_agent_options_come_from_the_source_given_found_once_and_none_without_one(
 #[test]
 fn a_plug_in_is_offered_as_the_implementer_only() {
     let base = web_deps::private_temp_dir("projects-agent-options-plug-in");
-    let source = || vec![("orq-stand-in".to_string(), vec!["large".to_string()])];
+    let source = || vec![AgentOption::new("orq-stand-in", vec!["large".to_string()])];
     let provider = StoreProjects::new(roots_under(&base), base.join("code"))
         .with_agent_options(std::sync::Arc::new(source));
 
@@ -371,8 +368,8 @@ fn a_harness_found_with_no_models_is_asked_again_after_a_while_until_its_models_
             vec!["gpt-5".to_string()]
         };
         vec![
-            ("claude".to_string(), vec!["opus".to_string()]),
-            ("pi".to_string(), models),
+            AgentOption::new("claude", vec!["opus".to_string()]),
+            AgentOption::new("pi", models),
         ]
     };
     let with = StoreProjects::new(roots_under(&base), base.join("code"))
@@ -413,9 +410,9 @@ fn each_harness_lists_the_effort_levels_it_takes_and_one_with_no_known_levels_li
     let base = web_deps::private_temp_dir("projects-agent-efforts");
     let source = || {
         vec![
-            ("claude".to_string(), vec!["opus".to_string()]),
-            ("pi".to_string(), vec!["gpt-5".to_string()]),
-            ("codex".to_string(), vec!["o4".to_string()]),
+            AgentOption::new("claude", vec!["opus".to_string()]),
+            AgentOption::new("pi", vec!["gpt-5".to_string()]),
+            AgentOption::new("codex", vec!["o4".to_string()]),
         ]
     };
     let with = StoreProjects::new(roots_under(&base), base.join("code"))

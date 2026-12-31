@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use orq_features::{
-    load_model_profiles, resolve_run_models, review_only_profiles, AgentProfile, AgentRole,
+    built_in_profiles, load_model_profiles, resolve_run_models, AgentProfile, AgentRole,
     ModelProfiles, ResolvedModel, RunModelsError, RunSelection, TddReviewerConfig,
 };
 
@@ -155,7 +155,8 @@ fn policy_errors_are_typed_for_unknown_names_unknown_implementer_harnesses_and_u
 }
 
 #[test]
-fn agy_is_a_reviewer_by_a_files_profile_or_by_its_own_name_and_never_the_implementer() {
+fn agy_builds_and_reviews_by_a_files_profile_or_by_its_own_name_and_builds_only_with_googles_models(
+) {
     let text = format!(
         "{USER}\n[models.team-agy]\nharness = \"agy\"\nmodel = \"Gemini Neon\"\nthinking = \"high\"\n\
          [models.\"agy/Taken/low\"]\nharness = \"pi\"\nmodel = \"kimi-k3\"\n"
@@ -205,14 +206,28 @@ fn agy_is_a_reviewer_by_a_files_profile_or_by_its_own_name_and_never_the_impleme
     }
 
     for name in ["team-agy", "agy/Gemini Neon/high"] {
-        let refused = resolve_run_models(&configured, &none, &pick(Some(name), None)).unwrap_err();
-        assert!(
-            matches!(&refused, RunModelsError::ImplementerHarnessUnknown { harness, .. } if harness == "agy"),
-            "{refused:?}"
+        let resolved = resolve_run_models(&configured, &none, &pick(Some(name), None)).unwrap();
+        assert_eq!(
+            resolved.implementer,
+            agent("agy", "Gemini Neon", Some("high")),
+            "{name}"
         );
-        assert!(configured
-            .role_refusal(AgentRole::Implementer, name)
-            .is_some_and(|reason| reason.contains("implementer")));
+        assert_eq!(
+            configured.role_refusal(AgentRole::Implementer, name),
+            None,
+            "{name}"
+        );
+    }
+    // agy also lists Claude models: orq does not build with those on it.
+    let claude = "agy/Claude Sonnet/high";
+    let refused = resolve_run_models(&configured, &none, &pick(Some(claude), None))
+        .unwrap_err()
+        .to_string();
+    let reason = configured
+        .role_refusal(AgentRole::Implementer, claude)
+        .expect("a reason");
+    for said in [refused, reason] {
+        assert!(said.contains("agy with Claude Sonnet"), "{said}");
     }
     assert_eq!(
         configured.role_refusal(AgentRole::Implementer, "sonnet"),
@@ -220,7 +235,7 @@ fn agy_is_a_reviewer_by_a_files_profile_or_by_its_own_name_and_never_the_impleme
     );
 
     // What the pickers list is what the names above resolve to.
-    let listed = review_only_profiles("agy", &["Gemini Neon".to_string()]);
+    let listed = built_in_profiles("agy", &["Gemini Neon".to_string()]);
     let names: Vec<&str> = listed.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
         names,
@@ -233,7 +248,7 @@ fn agy_is_a_reviewer_by_a_files_profile_or_by_its_own_name_and_never_the_impleme
     for profile in &listed {
         assert_eq!(configured.find(&profile.name).as_ref(), Some(profile));
     }
-    assert_eq!(review_only_profiles("pi", &["kimi-k3".to_string()]), []);
+    assert_eq!(built_in_profiles("pi", &["kimi-k3".to_string()]), []);
 }
 
 #[test]

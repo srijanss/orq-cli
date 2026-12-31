@@ -216,33 +216,26 @@ fn a_run_reviewed_by_agy_is_refused_before_it_starts_when_the_lock_does_not_work
 }
 
 #[test]
-fn agy_is_chosen_by_model_and_level_as_the_reviewer_only() {
+fn agy_is_chosen_by_model_and_level_and_no_claude_model_of_its_builds() {
     let world = AgyWorld::new("choice");
+    let claude = "agy/Claude Sonnet/high";
     let refused = |out: &Output| {
         assert!(!out.status.success(), "{}", printed(out));
         assert!(printed(out).contains("implementer"), "{}", printed(out));
+        assert!(printed(out).contains("Claude Sonnet"), "{}", printed(out));
     };
     world.agy_does("exit 1");
-    for name in ["team-agy", "agy/Gemini Neon/high"] {
-        refused(
-            &world
-                .command()
-                .args(["--implementer", name])
-                .output()
-                .unwrap(),
-        );
-    }
+    let mut start = world.command();
+    refused(&start.args(["--implementer", claude]).output().unwrap());
     assert!(state_is_empty(&world.w.base));
 
     let gate_runs = world.w.pausing_gate();
     let first = world.command().output().unwrap();
     let (run_id, store) = world.w.paused_run(&first, &gate_runs);
     let repo = world.w.repo.root().to_str().unwrap();
-    for profile in ["team-agy", "agy/Gemini Neon/high"] {
-        let role = ["--role", "implementer", "--profile", profile];
-        let switch = ["run", "switch", &run_id, "--repo", repo];
-        refused(&world.w.orq(&[&switch[..], &role].concat()));
-    }
+    let role = ["--role", "implementer", "--profile", claude];
+    let switch = ["run", "switch", &run_id, "--repo", repo];
+    refused(&world.w.orq(&[&switch[..], &role].concat()));
 
     world
         .w
@@ -275,8 +268,12 @@ fn agy_is_chosen_by_model_and_level_as_the_reviewer_only() {
 }
 
 #[test]
-fn orq_serve_offers_agy_to_review_a_run_and_not_to_implement_it() {
+fn orq_serve_offers_agy_for_each_role_with_the_models_it_lists_for_it() {
     let world = AgyWorld::new("offered");
+    world.program(
+        "agy",
+        "[ \"$*\" = models ] && printf 'gemini-4-neon-%s\\tGemini Neon\\n' low medium high",
+    );
     world.agy_does("printf 'gemini-helium-%s\\tGemini Helium\\n' low medium high");
     world.program("pi", "exit 1");
     let root = std::fs::canonicalize(world.w.repo.root()).unwrap();
@@ -299,15 +296,14 @@ fn orq_serve_offers_agy_to_review_a_run_and_not_to_implement_it() {
     let (_, body) = reply.split_once("\r\n\r\n").unwrap();
     let offered: Value = serde_json::from_str(body).unwrap_or_else(|_| panic!("{reply}"));
     assert_eq!(offered["profiles"], json!([]), "{offered}");
-    assert_eq!(
-        offered["reviewer_profiles"],
-        json!([
-            "team-agy",
-            "agy/gemini-helium/low",
-            "agy/gemini-helium/medium",
-            "agy/gemini-helium/high"
-        ])
-    );
+    for (key, model) in [
+        ("implementer_profiles", "gemini-4-neon"),
+        ("reviewer_profiles", "gemini-helium"),
+    ] {
+        let own = ["low", "medium", "high"].map(|level| format!("agy/{model}/{level}"));
+        let expected = [&["team-agy".to_string()][..], &own].concat();
+        assert_eq!(offered[key], json!(expected), "{offered}");
+    }
 }
 
 #[test]

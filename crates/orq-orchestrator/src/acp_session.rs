@@ -429,20 +429,28 @@ impl Talk {
             AgentFailure::Quota | AgentFailure::SignIn
         );
         if self.calls.is_empty() && cannot_work {
-            return Err(self.failed("said", said, None));
+            return Err(self.failed("said", said, &Value::Null));
         }
         Ok(())
     }
 
-    /// The reason for an error of the agent's: what it did, its `message` and the error's `code`.
-    fn failed(&self, did: &str, message: &str, code: Option<i64>) -> Stop {
+    /// What the agent's `message` means, with the `error` of the protocol it came in, if any: an agent may name
+    /// the reason only in the error's code or data.
+    fn failure(&self, message: &str, error: &Value) -> AgentFailure {
+        let (code, data) = (&error["code"], &error["data"]);
+        let told = format!("{message}\ncode {code}\n{data}");
+        self.order.plugin.failure(&told)
+    }
+
+    /// The reason for an error of the agent's: what it did, its `message` and the `error` it came in, if any.
+    fn failed(&self, did: &str, message: &str, error: &Value) -> Stop {
         let agent = self.order.plugin.name;
-        let failure = self.order.plugin.failure(message);
+        let failure = self.failure(message, error);
         let message = summary(Some(message));
         let means = match failure {
             AgentFailure::Quota => format!("{agent} has used up its quota. It {did}: {message}"),
             AgentFailure::Passing => format!("{agent} kept failing. It {did}: {message}"),
-            AgentFailure::Other if code != Some(AUTH_REQUIRED) => {
+            AgentFailure::Other if error["code"] != AUTH_REQUIRED => {
                 format!("{agent} {did}: {message}")
             }
             AgentFailure::SignIn | AgentFailure::Other => format!(
@@ -548,9 +556,9 @@ impl Talk {
                 Err(error) => error,
             };
             let message = error["message"].as_str().unwrap_or("");
-            if tried == RETRIES || self.order.plugin.failure(message) != AgentFailure::Passing {
+            if tried == RETRIES || self.failure(message, &error) != AgentFailure::Passing {
                 let did = format!("answered {method} with an error");
-                return Err(self.failed(&did, message, error["code"].as_i64()));
+                return Err(self.failed(&did, message, &error));
             }
             tried += 1;
             self.said();
@@ -596,7 +604,7 @@ impl Talk {
             false => self.failed(
                 "closed the connection, and its last line was",
                 &self.complaint,
-                None,
+                &Value::Null,
             ),
         }
     }
@@ -948,9 +956,12 @@ pub(crate) fn place(
     marker: Option<&Path>,
 ) -> Place {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    // The servers are not the agent's: they keep the person's home folder when it gets one of its own.
+    let own_home = order.plugin.own_settings.is_some();
+    let servers_env = env.iter().filter(|(name, _)| own_home && name == "HOME");
     Place {
         rules: Rules::read(&cwd, &order.allowed, env),
-        servers: Servers::read(&cwd, env),
+        servers: Servers::read(&cwd, env, servers_env.cloned().collect()),
         waits: Waits::of(env),
         cwd,
         marker: marker.map(Path::to_path_buf),
@@ -969,9 +980,12 @@ mod tests {
             name: "named",
             program: "named-agent",
             start: &["acp", "--model={model}", "--thinking={thinking}"],
+            env: &[],
+            own_settings: None,
             thinking_levels: &["high"],
             list_models: &[],
             offered_models: |_| Vec::new(),
+            takes_model: |_| true,
             tokens: |_| None,
             tokens_are_totals: false,
             quota_errors: &[],

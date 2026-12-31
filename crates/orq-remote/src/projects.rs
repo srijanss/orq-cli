@@ -2375,15 +2375,21 @@ impl StoreProjects {
         .map(|why| orq_core::redact::redact(&why)))
     }
 
-    /// The names of the profiles that can only review, `profiles`' own first: none where this machine does
-    /// not offer the harness they run on, or found no models for it, as for agy where its lock doesn't work.
-    fn reviewer_profiles(&self, profiles: &orq_features::ModelProfiles) -> Vec<String> {
+    /// The names of the profiles on agy that `role` can have, `profiles`' own first: none where this machine
+    /// does not offer agy for the role, or found no models for it, as for a reviewer where its lock doesn't work.
+    fn agy_profiles(
+        &self,
+        profiles: &orq_features::ModelProfiles,
+        role: orq_features::AgentRole,
+    ) -> Vec<String> {
         use orq_core::remote_inbox::ProjectsProvider;
         let options = self.setting_options().ok().flatten().unwrap_or_default();
         let mut names: Vec<String> = Vec::new();
         for option in options.as_array().into_iter().flatten() {
             let harness = option["harness"].as_str().unwrap_or_default();
-            if !orq_agents::only_reviews(harness) {
+            if !orq_agents::reviews_in_lock(harness)
+                || option["roles"] != serde_json::json!([role_name(role)])
+            {
                 continue;
             }
             let models: Vec<String> = option["models"]
@@ -2396,12 +2402,12 @@ impl StoreProjects {
                 continue;
             }
             let files = profiles.profiles().iter().filter(|p| p.harness == harness);
-            let own = orq_features::review_only_profiles(harness, &models);
+            let own = orq_features::built_in_profiles(harness, &models);
             for name in files
                 .map(|p| p.name.clone())
                 .chain(own.into_iter().map(|p| p.name))
             {
-                if !names.contains(&name) {
+                if !names.contains(&name) && profiles.role_refusal(role, &name).is_none() {
                     names.push(name);
                 }
             }
@@ -2514,8 +2520,42 @@ impl StoreProjects {
     }
 }
 
+/// A harness on this machine and the models it allows, for every role or for one only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentOption {
+    pub harness: String,
+    pub models: Vec<String>,
+    pub only: Option<orq_features::AgentRole>,
+}
+
+impl AgentOption {
+    /// For every role, or for the implementer alone where the harness only builds.
+    pub fn new(harness: &str, models: Vec<String>) -> Self {
+        Self {
+            harness: harness.to_string(),
+            models,
+            only: orq_agents::only_builds(harness).then_some(orq_features::AgentRole::Implementer),
+        }
+    }
+
+    pub fn only(self, role: orq_features::AgentRole) -> Self {
+        Self {
+            only: Some(role),
+            ..self
+        }
+    }
+}
+
+/// The role as the web's options and settings name it.
+fn role_name(role: orq_features::AgentRole) -> &'static str {
+    match role {
+        orq_features::AgentRole::Implementer => "implementer",
+        orq_features::AgentRole::Reviewer => "reviewer",
+    }
+}
+
 /// Finds the harnesses on this machine and the models each allows.
-pub type AgentOptionsSource = dyn Fn() -> Vec<(String, Vec<String>)> + Send + Sync;
+pub type AgentOptionsSource = dyn Fn() -> Vec<AgentOption> + Send + Sync;
 
 /// The harness options and what they were found to be, once asked.
 struct AgentOptions {
@@ -2929,18 +2969,16 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         }
         let listed = (options.source)();
         // A harness with no models may only have failed to answer this time.
-        let complete = listed.iter().all(|(_, models)| !models.is_empty());
+        let complete = listed.iter().all(|found| !found.models.is_empty());
         // A harness whose levels are not known lists none, so a save leaves its effort alone.
-        let option = |(harness, models): (String, Vec<String>)| {
-            let levels = orq_agents::effort_levels(&harness);
-            let mut option = serde_json::json!({"harness": harness, "models": models});
+        let option = |found: AgentOption| {
+            let levels = orq_agents::effort_levels(&found.harness);
+            let mut option = serde_json::json!({"harness": found.harness, "models": found.models});
             if !levels.is_empty() {
                 option["efforts"] = serde_json::json!(levels);
             }
-            if orq_agents::only_reviews(&harness) {
-                option["roles"] = serde_json::json!(["reviewer"]);
-            } else if orq_agents::only_builds(&harness) {
-                option["roles"] = serde_json::json!(["implementer"]);
+            if let Some(role) = found.only {
+                option["roles"] = serde_json::json!([role_name(role)]);
             }
             option
         };
@@ -3165,7 +3203,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
 
     /// The popup's launch picker: the profiles of this machine's config and the project's `.orq.toml`, and the
     /// implementer and reviewer it preselects. A role whose default cannot be worked out has none. The
-    /// profiles that can only review are apart, in `reviewer_profiles`, left out when there are none.
+    /// profiles on agy are apart, as it may be offered for one role only: in `implementer_profiles` and
+    /// `reviewer_profiles`, each left out when there are none.
     fn launch_profiles(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
         let Some(project) = discover(&self.scan_root)
             .into_iter()
@@ -3199,10 +3238,25 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .stored_settings_of(id)?
             .map(|(_, stored)| stored.settings)
             .unwrap_or_default();
-        let reviewer_profiles = self.reviewer_profiles(&profiles);
+        use orq_features::AgentRole::{Implementer, Reviewer};
+        let implementer_profiles = self.agy_profiles(&profiles, Implementer);
+        let reviewer_profiles = self.agy_profiles(&profiles, Reviewer);
+        // A machine agent on agy is picked by its level too, as few files have a profile for it: a start
+        // would otherwise be offered another agent first.
+        let machine_agy = |role| {
+            orq_features::role_fallback(&profiles, &reviewers, role)
+                .ok()
+                .filter(|(model, _)| orq_agents::reviews_in_lock(&model.harness))
+                .map(|(model, _)| orq_core::project_settings::ProjectAgent {
+                    harness: model.harness,
+                    model: model.model,
+                    effort: model.thinking,
+                })
+        };
         let mut project_default = false;
         let mut pick = |own: Option<orq_core::project_settings::ProjectAgent>,
-                        machine: Option<String>| match own {
+                        machine: Option<String>,
+                        on_agy: &[String]| match own {
             None => machine,
             Some(agent) => {
                 let of_agent = |p: &orq_features::ModelProfile| {
@@ -3210,9 +3264,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                         && p.model == agent.model
                         && p.thinking == agent.effort
                 };
-                let found = if orq_agents::only_reviews(&agent.harness) {
-                    let mut names = reviewer_profiles.iter();
-                    names
+                let found = if orq_agents::reviews_in_lock(&agent.harness) {
+                    on_agy
+                        .iter()
                         .find(|name| profiles.find(name).as_ref().is_some_and(of_agent))
                         .cloned()
                 } else {
@@ -3223,28 +3277,30 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 found
             }
         };
-        let implementer = pick(own.implementer, machine_implementer);
-        // A machine reviewer that can only review is picked by its level too, as few files have a profile
-        // for it: a start would otherwise be offered another reviewer first.
-        let role = orq_features::AgentRole::Reviewer;
-        let only_reviews = orq_features::role_fallback(&profiles, &reviewers, role)
-            .ok()
-            .filter(|(model, _)| orq_agents::only_reviews(&model.harness))
-            .map(|(model, _)| orq_core::project_settings::ProjectAgent {
-                harness: model.harness,
-                model: model.model,
-                effort: model.thinking,
-            });
-        let reviewer = pick(own.reviewer.or(only_reviews), machine_reviewer);
+        let implementer = pick(
+            own.implementer.or_else(|| machine_agy(Implementer)),
+            machine_implementer,
+            &implementer_profiles,
+        );
+        let reviewer = pick(
+            own.reviewer.or_else(|| machine_agy(Reviewer)),
+            machine_reviewer,
+            &reviewer_profiles,
+        );
         let names: Vec<&str> = profiles
             .profiles()
             .iter()
-            .filter(|profile| !orq_agents::only_reviews(&profile.harness))
+            .filter(|profile| !orq_agents::reviews_in_lock(&profile.harness))
             .map(|profile| profile.name.as_str())
             .collect();
         let mut offered = serde_json::json!({ "profiles": names, "implementer": implementer, "reviewer": reviewer, "project_default": project_default });
-        if !reviewer_profiles.is_empty() {
-            offered["reviewer_profiles"] = serde_json::json!(reviewer_profiles);
+        for (key, names) in [
+            ("implementer_profiles", implementer_profiles),
+            ("reviewer_profiles", reviewer_profiles),
+        ] {
+            if !names.is_empty() {
+                offered[key] = serde_json::json!(names);
+            }
         }
         Ok(Some(offered))
     }

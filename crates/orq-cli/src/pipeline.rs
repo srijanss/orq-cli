@@ -548,7 +548,7 @@ fn preflight(options: &Options<'_>, store: &RunStore) -> Result<Preflight, Start
         .filter(|_| !options.switch_reviewer)
         .and_then(|plan| plan.from.profiles.get("reviewer"));
     let reviewer = kept.map_or(&options.reviewer.harness, |profile| &profile.harness);
-    if orq_agents::only_reviews(reviewer) {
+    if orq_agents::reviews_in_lock(reviewer) {
         let program = find_program(reviewer).ok_or_else(|| other(harness_missing(reviewer)))?;
         if let Some(why) = sandbox_refuses("reviewer", &program) {
             return Err(other(why));
@@ -1347,7 +1347,7 @@ fn backup_refused(options: &Options<'_>, backup: &ResolvedModel) -> Option<Strin
         return Some(harness_missing(harness));
     };
     sandbox_refuses("backup reviewer", &program).or_else(|| {
-        orq_agents::only_reviews(harness)
+        orq_agents::reviews_in_lock(harness)
             .then(|| orq_orchestrator::check_agy(&program).err())
             .flatten()
     })
@@ -4606,12 +4606,12 @@ fn stages(
         Some(url) => url,
         None => {
             let harness = &options.implementer.harness;
-            let draft = if orq_agents::only_builds(harness) {
-                // Its program is not one to give a prompt with `-p`.
+            let draft = if orq_agents::is_plugin(harness) {
+                // orq starts its program for the build alone, over the protocol and under the run's rules.
                 orq_orchestrator::describe_from_commits(
                     store,
                     run_id,
-                    format!("{harness} only builds"),
+                    format!("{harness} is not asked for a description"),
                 )?
             } else {
                 draft_review_description(store, run_id, Duration::from_secs(120), |prompt| {
@@ -4922,7 +4922,7 @@ fn delivery_reviewer(
     record: &RunRecord,
     model: &ResolvedModel,
 ) -> Result<Box<dyn orq_orchestrator::DeliveryReviewer>, String> {
-    if !orq_agents::only_reviews(&model.harness) {
+    if !orq_agents::reviews_in_lock(&model.harness) {
         return Ok(Box::new(delivery_agent(record, "reviewer", model)?));
     }
     let files = orq_orchestrator::delivery_review_files(store, &record.run_id)

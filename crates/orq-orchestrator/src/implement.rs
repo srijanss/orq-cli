@@ -3,12 +3,13 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::acp_servers::settings_env;
 use crate::acp_session::{place, resumable, start_arguments, Conversation, Streams};
+use crate::agent_home::AgentHome;
 use crate::store::{Event, RunStore, StoreError};
 
 const STAGE: &str = "implement_and_review";
@@ -186,6 +187,26 @@ fn run_session(
         let env: Vec<(String, String)> = given.collect();
         place(order, session.cwd, &env, session.exit_marker)
     });
+    // Kept until the session has ended.
+    let mut agent_home = None;
+    let mut prepared = Ok(());
+    if let Some(order) = &plugin {
+        command.envs(order.plugin.env.iter().copied());
+        if let Some(own) = &order.plugin.own_settings {
+            let mut given = command.get_envs();
+            let home = given.find_map(|(name, value)| value.filter(|_| name == "HOME"));
+            let home = home.map(PathBuf::from).unwrap_or_default();
+            // Not in the folder of the logs, where a session may write.
+            let folder = store.run_dir(run_id)?.join("agent-home");
+            match AgentHome::make(folder, &home, own) {
+                Ok(made) => {
+                    command.env("HOME", made.path());
+                    agent_home = Some(made);
+                }
+                Err(error) => prepared = Err(error),
+            }
+        }
+    }
     // A session on the terminal writes nothing to its log, so orq writes there how it started and ended.
     let mut terminal_log = None;
     let mut progress_log = None;
@@ -246,6 +267,7 @@ fn run_session(
     #[cfg(unix)]
     let terminal_settings = terminal.then(saved_terminal_settings).flatten();
     let status = cleared
+        .and(prepared)
         .and_then(|()| crate::child_groups::spawn(&mut command))
         .and_then(|mut child| {
             let progress = match (child.take_output(), progress_log.take()) {
@@ -300,6 +322,7 @@ fn run_session(
             }
             end
         });
+    drop(agent_home);
     let status = match status {
         Err(err) if held => Ok(SessionEnd::Stopped(resumable(&format!(
             "could not start {}: {err}",

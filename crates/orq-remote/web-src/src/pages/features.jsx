@@ -7,7 +7,7 @@ import { Markdown } from "../markdown.jsx";
 import { actionRequest, controlPath, get, jsonOrNull, todoSend } from "../api.js";
 import { isPlainLeftClick, navigate } from "../router.js";
 import { FEATURES_PER_PAGE, ledgerKindOf, parseFeatures } from "../lib/features.js";
-import { preselect, profilesFor, readLaunchProfiles } from "../lib/launch.js";
+import { namesBoth, preselect, profilesFor, readLaunchProfiles } from "../lib/launch.js";
 import { API_PROJECTS, RUN_ID, featureHref, runHref } from "../lib/paths.js";
 import { parseProjects, projectLabel, startBlockedOf } from "../lib/projects.js";
 import { parseOrchestrations } from "../lib/runs.js";
@@ -61,13 +61,13 @@ const PROJECT_DEFAULT = "";
 
 // The launch picker's two choices, the implementer and the reviewer, each from the profiles offered for it, and
 // Project default when the server offers it, with a hint that it applies to both roles. Each is a labelled
-// field, as in the feature editor. A start names both agents or neither, so with no profile for the
-// implementer the reviewer has none to pick either.
+// field, as in the feature editor. A start names both agents or neither, so with no profile for one role the
+// other has none to pick either.
 function LaunchPickers({ offer, implementer, reviewer, onImplementer, onReviewer }) {
   const projectDefault = offer.project_default === true;
   const optionsOf = (role) => [
     ...(projectDefault ? [<option key={PROJECT_DEFAULT} value={PROJECT_DEFAULT}>Project default</option>] : []),
-    ...(offer.profiles.length === 0 ? [] : profilesFor(offer, role)).map((name) => <option key={name} value={name}>{name}</option>),
+    ...(namesBoth(offer) ? profilesFor(offer, role) : []).map((name) => <option key={name} value={name}>{name}</option>),
   ];
   return (
     <>

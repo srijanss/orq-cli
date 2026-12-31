@@ -1,5 +1,5 @@
-//! What can only review (`agy`) is offered for the reviewer and not for the implementer, in each place an
-//! agent is chosen: a start, a switch of a paused run, the project's settings and the machine's.
+//! `agy` is offered for the role the server offers it for, and for no other, in each place an agent is
+//! chosen: a start, a switch of a paused run, the project's settings and the machine's.
 
 use crate::web_deps::{
     count, last, ledger_feature, machine_settings, no_runs, ok, posted, projects, run, run_row,
@@ -95,6 +95,35 @@ fn a_switch_offers_it_once_the_role_is_the_reviewer() {
         return;
     };
     assert_eq!(count(&out["frames"][2], implementer), 0, "{out}");
+    assert_eq!(posted(&out)[0].1, chosen);
+}
+
+/// Only `agy` has profiles here, for both roles and then for the implementer alone.
+#[test]
+fn a_start_and_a_switch_offer_it_for_the_implementer_and_send_it() {
+    let offer = json!({
+        "profiles": [], "implementer_profiles": [OWN], "reviewer_profiles": [OWN],
+        "implementer": null, "reviewer": null, "project_default": false
+    });
+    let steps = json!([{"click": "[data-start-with]"}, {"click": "[data-confirm]"}]);
+    let Some(out) = feature_page(offer, steps, &[]) else {
+        return;
+    };
+    let sent = posted(&out);
+    assert_eq!(sent[0].1, json!({"implementer": OWN, "reviewer": OWN}));
+
+    let runs = json!({
+        "runs": [run_row("r-paused", "paused")], "next_cursor": null, "total": 1, "running": 0,
+        "remote_actions": true
+    });
+    let offer = json!({"profiles": [], "implementer_profiles": [OWN], "implementer": null, "reviewer": null});
+    let done = json!({"status": 202, "json": {}});
+    let responses = vec![ok(runs), projects(), ok(offer), done];
+    let steps = json!([{"click": "[data-model]"}, {"click": "[data-confirm]"}]);
+    let Some(out) = page("/projects/alpha/orchestrations", responses, steps, &[]) else {
+        return;
+    };
+    let chosen = json!({"role": "implementer", "profile": OWN});
     assert_eq!(posted(&out)[0].1, chosen);
 }
 

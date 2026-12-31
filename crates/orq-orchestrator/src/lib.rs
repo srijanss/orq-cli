@@ -7,6 +7,7 @@ mod acp_hooks;
 mod acp_rules;
 mod acp_servers;
 mod acp_session;
+mod agent_home;
 mod agy_lock;
 mod agy_project;
 mod agy_review;

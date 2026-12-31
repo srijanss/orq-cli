@@ -5,27 +5,50 @@ features. It needs one description, an `AgentPlugin` in `PLUGINS` in `crates/orq
 change in orq. Descriptions are part of orq's code: none is read from a file or a project, because a description
 decides what may run on this machine.
 
-A plug-in only builds: it cannot be a run's reviewer, give the second look at a delivery review or advise on a
-stopped run. claude and pi are not plug-ins and stay as they are.
+A plug-in only builds: it cannot give the second look at a delivery review, advise on a stopped run or draft with
+orq, and its pull request is described from its commits. claude and pi are not plug-ins and stay as they are.
+
+The first plug-in is Google Antigravity, `agy`, and it is the example below. It can also be a run's reviewer. That is
+not part of its description: orq starts it for a review in a lock of its own, as it did before it could build.
 
 ## What to fill in
 
-| Field | What it says |
-| --- | --- |
-| `name` | The harness name that profiles and settings use. Not `claude`, `pi` or `agy`, which orq already knows. |
-| `program` | The program to find on `PATH`. |
-| `start` | The arguments that make it speak ACP on its stdin and stdout. `{model}` and `{thinking}` stand for the run's choice. Leave them out when the agent takes them in the session; orq sets them there. Write an option and its level as one argument, `--thinking={thinking}`: orq leaves that argument out when no level was chosen. |
-| `thinking_levels` | The levels it takes, lowest first, as the agent itself names them. |
-| `list_models` | The arguments that make it print its models. |
-| `offered_models` | Which of the printed models orq offers. |
-| `tokens` | The token counts in an answer to `session/prompt`. `protocol_tokens` reads the protocol's own `usage`. |
-| `tokens_are_totals` | Whether each answer counts the whole session so far, and not only its own turn. |
-| `quota_errors` | Texts, in lower case, in its error when the quota is used up. |
-| `sign_in_errors` | The same when nobody is signed in. |
-| `passing_errors` | The same for an error that goes away when the request is sent again. orq tries three more times. |
+| Field | What it says | For `agy` |
+| --- | --- | --- |
+| `name` | The harness name that profiles and settings use. Not one orq already knows. | `agy` |
+| `program` | The program to find on `PATH`. | `agy` |
+| `start` | The arguments that make it speak ACP on its stdin and stdout. `{model}` and `{thinking}` stand for the run's choice. Leave them out when the agent takes them in the session; orq sets them there. Write an option and its level as one argument, `--thinking={thinking}`: orq leaves that argument out when no level was chosen. Never an option that makes the agent approve by itself. | `acp --no-server --model {model} --effort={thinking}`. Without `--no-server` it could use a server that already runs, with settings orq does not know. |
+| `env` | Variables its sessions get beyond those every session has. | `SSH_CONNECTION`, as it reads its sign-in without a keyring only in an SSH session. |
+| `own_settings` | Its settings in the person's home folder that could allow something orq refuses, or start something by themselves. See below. | Its permission rules, MCP servers, hooks and plug-ins under `.gemini`. |
+| `thinking_levels` | The levels it takes, lowest first, as the agent itself names them. | `low`, `medium`, `high` |
+| `list_models` | The arguments that make it print its models. | `models` |
+| `offered_models` | Which of the printed models orq offers. | Google's own that take all three levels, each once and without the level in its name. It also prints Claude models. |
+| `takes_model` | Whether orq runs it with this model. A person can write any model into a profile, also one that is not offered. | Only a name that starts with `gemini`, so no Claude model. |
+| `tokens` | The token counts in an answer to `session/prompt`. `protocol_tokens` reads the protocol's own `usage`. | `protocol_tokens` |
+| `tokens_are_totals` | Whether each answer counts the whole session so far, and not only its own turn. | `true` |
+| `quota_errors` | Texts, in lower case, in its error when the quota is used up. orq looks for them in the error's message, its code (as `code 404`) and its data. | `resource_exhausted`, for example |
+| `sign_in_errors` | The same when nobody is signed in. | `not signed in`, for example |
+| `passing_errors` | The same for an error that goes away when the request is sent again. orq tries three more times. | `not_found` and `code 404`: Google at times answers this for a model it knows. |
 
 `crates/orq-agents/tests/agents/plugins.rs` shows how a description is tested. Add a test for what is the agent's
-own: which models it offers and how its counts are read.
+own: which models it offers and how its counts and errors are read. For `agy`, `crates/orq-cli/tests/cli/agy_builder.rs`
+also runs a feature from start to delivery with a stand-in for the program.
+
+### The person's own settings
+
+An agent usually reads rules, servers and hooks from the home folder too, and one of them could allow what orq
+refuses. With `own_settings` the session gets a home folder of its own, in the run's folder and removed when the
+session ends. Everything in the person's home folder is there as a link, the sign-in too, but for what
+`own_settings` names:
+
+- `folders`: the folders that hold the settings, from the home folder.
+- `left_out`: the names left out of each of those folders.
+- `replaced`: files orq writes itself, in the place of the person's.
+
+The project's MCP servers still get the person's real home folder.
+
+What the agent reads from the project is the project's: its `AGENTS.md` and the skills in `.agents/skills`. orq
+refuses the agent's edits to the files there that set rules, servers or hooks.
 
 ## What orq does with it
 
@@ -66,3 +89,5 @@ Then read the run's log, and check that:
 7. Signed out, the run stops and says to sign in. Do the same for a used-up quota when you meet one, and copy the
    exact words into the description.
 8. Stopping the run from its page ends the agent and everything it started.
+9. With `own_settings`: the agent is still signed in, and a rule, server or hook of your own does not show up in the
+   run.

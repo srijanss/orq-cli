@@ -1,9 +1,11 @@
 //! Agents described as plug-ins, tried with the stand-in that debug builds of orq have.
 
 use orq_agents::{
-    adapter_for, effort_levels, plugin_session, AdapterError, AgentFailure, FixRequest,
-    ImplementRequest, InvestigateRequest, ModelSpec, GATE_FIX_RERUN_RULE,
+    adapter_for, effort_levels, implementer_choice_refusal, plugin_session, AdapterError,
+    AgentFailure, FixRequest, ImplementRequest, InvestigateRequest, ModelSpec, GATE_FIX_RERUN_RULE,
 };
+
+use crate::agy_reviewer_prompt::{request, spec};
 
 const STAND_IN: &str = "orq-stand-in";
 
@@ -144,5 +146,69 @@ fn a_description_says_how_the_agents_models_tokens_and_errors_are_read() {
         ("no such file", AgentFailure::Other),
     ] {
         assert_eq!(plugin.failure(message), failure, "{message}");
+    }
+}
+
+#[test]
+fn agy_can_build_a_run_it_also_reviews_but_not_with_a_claude_model() {
+    let order = |model: &str| {
+        adapter_for("agy")
+            .unwrap()
+            .implement_argv(&ImplementRequest {
+                implementer: spec("agy", model),
+                ..request("Gemini Neon")
+            })
+    };
+    let refused = |effort, model| implementer_choice_refusal("agy", effort, model, &|| None);
+
+    let session = plugin_session(&order("gemini-4-neon").unwrap()).unwrap();
+    assert!(session.prompt.contains("--reviewer agy"));
+    assert!(matches!(
+        order("claude-opus-5-5"),
+        Err(AdapterError::InvalidValue { .. })
+    ));
+    assert_eq!(refused(Some("high"), Some("gemini-4-neon")), None);
+    let why = refused(None, Some("claude-opus-5-5")).unwrap();
+    assert!(why.contains("claude-opus-5-5"), "{why}");
+}
+
+#[test]
+fn agy_builds_with_googles_own_models_and_starts_without_approving_by_itself() {
+    let agy = orq_agents::plugins()
+        .iter()
+        .find(|plugin| plugin.name == "agy")
+        .unwrap();
+
+    assert_eq!(agy.program, "agy");
+    assert_eq!(
+        agy.start,
+        [
+            "acp",
+            "--no-server",
+            "--model",
+            "{model}",
+            "--effort={thinking}"
+        ]
+    );
+    assert_eq!(agy.thinking_levels, effort_levels("agy"));
+    // A model is offered once, without the effort in its name, when it takes each effort orq offers.
+    let listed = "Fetching available models...\n\
+        gemini-4-neon-high\tGemini Neon (High)\n\
+        gemini-4-neon-medium\tGemini Neon (Medium)\n\
+        gemini-4-neon-low\tGemini Neon (Low)\n\
+        gemini-pro-orchestrator\tGemini Pro Orchestrator\n\
+        claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n\
+        claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n\
+        claude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
+    assert_eq!((agy.offered_models)(listed), ["gemini-4-neon"]);
+    for (message, failure) in [
+        ("RESOURCE_EXHAUSTED: try later", AgentFailure::Quota),
+        ("Individual quota reached", AgentFailure::Quota),
+        ("You are not signed in", AgentFailure::SignIn),
+        ("UNAUTHENTICATED", AgentFailure::SignIn),
+        ("NOT_FOUND: no such entity", AgentFailure::Passing),
+        ("no space left on device", AgentFailure::Other),
+    ] {
+        assert_eq!(agy.failure(message), failure, "{message}");
     }
 }

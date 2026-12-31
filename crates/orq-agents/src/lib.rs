@@ -29,13 +29,12 @@ impl Capability {
     }
 }
 
-/// The thinking levels `harness` takes: claude's and agy's `--effort` and pi's `--thinking`. Empty for a
-/// harness whose levels are not known here.
+/// The thinking levels `harness` takes: claude's `--effort`, pi's `--thinking` and what a plug-in's
+/// description names. Empty for a harness whose levels are not known here.
 pub fn effort_levels(harness: &str) -> &'static [&'static str] {
     match harness {
         "claude" => &["low", "medium", "high", "xhigh", "max"],
         "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-        "agy" => &["low", "medium", "high"],
         other => plugin_named(other).map_or(&[], |plugin| plugin.thinking_levels),
     }
 }
@@ -53,22 +52,42 @@ pub struct AgentPlugin {
     /// argument with `{thinking}` is left out when no level was chosen, so its option belongs in the same
     /// argument: `--thinking={thinking}`.
     pub start: &'static [&'static str],
+    /// Variables its sessions get beyond those every session has.
+    pub env: &'static [(&'static str, &'static str)],
+    /// Its settings in the person's home folder that a run does not use, if they could allow something orq
+    /// refuses or start something by themselves.
+    pub own_settings: Option<OwnSettings>,
     /// The thinking levels it takes, lowest first.
     pub thinking_levels: &'static [&'static str],
     /// The arguments that make the program print its models.
     pub list_models: &'static [&'static str],
     /// The models orq offers of those the program printed.
     pub offered_models: fn(&str) -> Vec<String>,
+    /// Whether orq may run it with this model, which a person can also write into a profile: for an agent that
+    /// has models orq does not offer.
+    pub takes_model: fn(&str) -> bool,
     /// The tokens an answer to `session/prompt` counts, when it has any.
     pub tokens: fn(&serde_json::Value) -> Option<TokenCounts>,
     /// Whether each answer counts the whole session so far and not only its own turn.
     pub tokens_are_totals: bool,
-    /// Texts, in lower case, that one of the agent's errors holds when its quota is used up.
+    /// Texts, in lower case, that one of the agent's errors holds when its quota is used up. Looked for in its
+    /// message, then `code <number>` and the error's data as JSON.
     pub quota_errors: &'static [&'static str],
     /// The same when nobody is signed in to it.
     pub sign_in_errors: &'static [&'static str],
     /// The same for an error that goes away when the same is tried again.
     pub passing_errors: &'static [&'static str],
+}
+
+/// The settings of an agent in the home folder that its sessions do not get. Every path is from that folder.
+#[derive(Debug)]
+pub struct OwnSettings {
+    /// The folders that hold them.
+    pub folders: &'static [&'static str],
+    /// What is left out of each of those folders.
+    pub left_out: &'static [&'static str],
+    /// The files orq puts in the place of the person's, each with its text.
+    pub replaced: &'static [(&'static str, &'static str)],
 }
 
 /// The tokens a plug-in's agent used.
@@ -118,15 +137,112 @@ pub fn protocol_tokens(answer: &serde_json::Value) -> Option<TokenCounts> {
     })
 }
 
+/// The efforts orq offers for `agy`.
+const AGY_EFFORTS: &[&str] = &["low", "medium", "high"];
+
+/// Google's own models of those `agy models` printed, each a line with a name that ends in an effort, a tab
+/// and a label. Only one that takes every effort orq offers is, and it is named without the effort, as `agy`
+/// refuses a name whose effort is not the one it is asked for.
+pub fn agy_offered_models(printed: &str) -> Vec<String> {
+    let names: Vec<&str> = printed
+        .lines()
+        .filter_map(|line| line.split('\t').next())
+        .map(str::trim)
+        .collect();
+    let takes_each_effort = |model: &str| {
+        let listed_with = |effort| names.contains(&format!("{model}-{effort}").as_str());
+        AGY_EFFORTS.iter().all(listed_with)
+    };
+    names
+        .iter()
+        .filter(|name| name.starts_with("gemini-"))
+        .filter_map(|name| name.strip_suffix("-low"))
+        .filter(|model| takes_each_effort(model))
+        .map(str::to_string)
+        .collect()
+}
+
 /// The agents orq knows by description. They are part of orq's code and none is read from a file, as a
 /// description decides what may run on this machine.
 const PLUGINS: &[AgentPlugin] = &[
+    // Google Antigravity.
+    AgentPlugin {
+        name: "agy",
+        program: "agy",
+        // Its server would run on after the session, or be one that runs already with settings orq does not know.
+        start: &[
+            "acp",
+            "--no-server",
+            "--model",
+            "{model}",
+            "--effort={thinking}",
+        ],
+        // It finds its sign-in without a keyring only in an SSH session.
+        env: &[("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 22")],
+        own_settings: Some(OwnSettings {
+            folders: &[
+                ".gemini",
+                ".gemini/antigravity-cli",
+                ".gemini/antigravity",
+                ".gemini/config",
+            ],
+            left_out: &[
+                "settings.json",
+                "mcp_config.json",
+                "hooks.json",
+                "hooks",
+                "plugins",
+                "extensions",
+                "policies",
+            ],
+            // Nothing of the person's is taken over: a setting orq does not know could approve by itself.
+            replaced: &[(
+                ".gemini/antigravity-cli/settings.json",
+                r#"{"permissions":{"allow":[],"ask":["write_file(*)","command(*)","mcp(*)","execute_url(*)","read_url(*)"]}}"#,
+            )],
+        }),
+        thinking_levels: AGY_EFFORTS,
+        list_models: &["models"],
+        offered_models: agy_offered_models,
+        // A profile may call one by its label, "Gemini Neon".
+        takes_model: |model| model.to_lowercase().starts_with("gemini"),
+        tokens: protocol_tokens,
+        tokens_are_totals: true,
+        quota_errors: &[
+            "quota",
+            "resource_exhausted",
+            "resource exhausted",
+            "resourceexhausted",
+            "usage limit",
+            "rate limit",
+            "too many requests",
+        ],
+        sign_in_errors: &[
+            "not signed in",
+            "not logged in",
+            "unauthenticated",
+            "keyring",
+            "please sign in",
+            "please log in",
+        ],
+        // Google also answers these for a model it knows, and the same works when it is repeated.
+        passing_errors: &[
+            "not_found",
+            "requested entity was not found",
+            "code 404",
+            "\"code\":404",
+            "error 404",
+            "status 404",
+        ],
+    },
     // The agent orq's own tests run; an installed orq does not have it.
     #[cfg(debug_assertions)]
     AgentPlugin {
         name: "orq-stand-in",
         program: "orq-stand-in-agent",
         start: &["acp"],
+        env: &[],
+        own_settings: None,
         thinking_levels: &["low", "high"],
         list_models: &["models"],
         offered_models: |printed| {
@@ -137,6 +253,7 @@ const PLUGINS: &[AgentPlugin] = &[
                 .map(str::to_string)
                 .collect()
         },
+        takes_model: |_| true,
         tokens: protocol_tokens,
         tokens_are_totals: false,
         quota_errors: &["quota reached"],
@@ -154,9 +271,21 @@ fn plugin_named(name: &str) -> Option<&'static AgentPlugin> {
     PLUGINS.iter().find(|plugin| plugin.name == name)
 }
 
-/// Whether `harness` can be a run's implementer and nothing else: a plug-in, whose sessions only build.
+/// Whether `harness` can be a run's implementer and nothing else: a plug-in, whose sessions only build. One
+/// that also reviews does so in its lock, without the plug-in.
 pub fn only_builds(harness: &str) -> bool {
+    is_plugin(harness) && !reviews_in_lock(harness)
+}
+
+/// Whether orq holds the sessions of `harness` itself, over the protocol.
+pub fn is_plugin(harness: &str) -> bool {
     plugin_named(harness).is_some()
+}
+
+/// Why orq does not run the plug-in `harness` with `model`; `None` when it does, and for any other harness.
+pub fn plugin_model_refusal(harness: &str, model: &str) -> Option<String> {
+    let plugin = plugin_named(harness)?;
+    (!(plugin.takes_model)(model)).then(|| format!("orq does not run {harness} with {model}"))
 }
 
 /// The program `harness` runs, looked up on PATH: a plug-in names its own, any other is called as itself.
@@ -202,9 +331,8 @@ pub fn plugin_session(args: &[String]) -> Option<PluginSession> {
     })
 }
 
-/// Whether `harness` can be a run's reviewer and nothing else: `agy` (Google Antigravity) has no adapter,
-/// as it runs only in a lock where it can write nothing.
-pub fn only_reviews(harness: &str) -> bool {
+/// Whether `harness` reviews in a lock of orq's, where it can write nothing: `agy` (Google Antigravity).
+pub fn reviews_in_lock(harness: &str) -> bool {
     harness == "agy"
 }
 
@@ -237,7 +365,7 @@ pub fn implementer_choice_refusal(
             }
             Some(_) => None,
         },
-        _ => None,
+        _ => plugin_model_refusal(harness, model),
     }
 }
 
@@ -620,7 +748,11 @@ fn checked_implementer_model(implementer: &ModelSpec) -> Result<(), AdapterError
     if plugin_named(&implementer.harness).is_none() {
         return plain("implementer model", model);
     }
-    if model.trim().is_empty() || model.starts_with('-') || model.chars().any(char::is_control) {
+    if model.trim().is_empty()
+        || model.starts_with('-')
+        || model.chars().any(char::is_control)
+        || plugin_model_refusal(&implementer.harness, model).is_some()
+    {
         return Err(AdapterError::InvalidValue {
             field: "implementer model",
             value: model.clone(),
@@ -659,7 +791,7 @@ fn plain(field: &'static str, value: &str) -> Result<(), AdapterError> {
 /// such a name goes in double quotes.
 fn reviewer_model_for_prompt(reviewer: &ModelSpec) -> Result<String, AdapterError> {
     let model = &reviewer.model;
-    if only_reviews(&reviewer.harness) && model.contains(' ') {
+    if reviews_in_lock(&reviewer.harness) && model.contains(' ') {
         let words = model.replace(['(', ')'], "");
         for word in words.split(' ').filter(|word| !word.is_empty()) {
             plain("reviewer model", word)?;
@@ -1391,9 +1523,7 @@ const HELD_CHORES: &str = "\n\nIn the feature ledger orq sets each chore of this
 
 /// How the session hands the run's backup reviewer to the review rounds it starts.
 fn backup_reviewer_wording(backup: &ModelSpec) -> Result<String, AdapterError> {
-    if !only_reviews(&backup.harness) {
-        checked_reviewer_harness(&backup.harness)?;
-    }
+    checked_reviewer_harness(&backup.harness)?;
     reviewer_model_for_prompt(backup)?;
     let mut named = serde_json::json!({"reviewer": backup.harness, "model": backup.model});
     if let Some(thinking) = &backup.thinking {
@@ -1426,9 +1556,7 @@ fn implement_prompt(
         plain("feature", feature)?;
     }
     checked_implementer_model(&request.implementer)?;
-    if !only_reviews(&request.reviewer.harness) {
-        checked_reviewer_harness(&request.reviewer.harness)?;
-    }
+    checked_reviewer_harness(&request.reviewer.harness)?;
     let reviewer_model = reviewer_model_for_prompt(&request.reviewer)?;
     // Reviewing again covers what came after the escalated head; the features were already implemented.
     let subject = match &request.review_again {

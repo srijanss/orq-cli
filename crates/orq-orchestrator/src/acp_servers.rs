@@ -58,8 +58,12 @@ pub(crate) struct Servers {
 
 impl Servers {
     /// The servers `.mcp.json` in `worktree` declares and its settings approve, for an agent with the
-    /// environment `env`.
-    pub(crate) fn read(worktree: &Path, env: &[(String, String)]) -> Servers {
+    /// environment `env`. Each server gets `given`, and the environment of the settings over it.
+    pub(crate) fn read(
+        worktree: &Path,
+        env: &[(String, String)],
+        mut given: Vec<(String, String)>,
+    ) -> Servers {
         let mut servers = Servers::default();
         let declared = match settings(&worktree.join(".mcp.json")) {
             Ok(declared) => declared,
@@ -69,7 +73,7 @@ impl Servers {
             }
         };
         let settings = settings_of(worktree);
-        let settings_env = env_of(&settings);
+        put_over(&mut given, env_of(&settings));
         let listed = |list: &str, name: &str| {
             let holds = |one: &Value| {
                 let names = one[list].as_array();
@@ -85,7 +89,7 @@ impl Servers {
             if !approved || listed("disabledMcpjsonServers", name) {
                 continue;
             }
-            match server(name, entry, worktree, env, &settings_env) {
+            match server(name, entry, worktree, env, &given) {
                 Ok(server) => servers.found.push(server),
                 Err(why) => servers.missing.push(left_out(name, &why)),
             }
@@ -115,14 +119,20 @@ fn left_out(name: &str, why: &str) -> String {
     format!("MCP server {name} left out: {why}")
 }
 
-/// The server `name`, declared as `entry`, as the protocol has it. It gets the variables `settings_env` too,
-/// as an agent may start its servers without its own environment.
+/// Puts the variables `over` in `env`, in the place of those with the same names.
+fn put_over(env: &mut Vec<(String, String)>, over: Vec<(String, String)>) {
+    env.retain(|(name, _)| !over.iter().any(|(known, _)| known == name));
+    env.extend(over);
+}
+
+/// The server `name`, declared as `entry`, as the protocol has it. It gets the variables `given` too, as an
+/// agent may start its servers without its own environment.
 fn server(
     name: &str,
     entry: &Value,
     worktree: &Path,
     env: &[(String, String)],
-    settings_env: &[(String, String)],
+    given: &[(String, String)],
 ) -> Result<Value, String> {
     let pairs = |table: &Value| -> Result<Vec<(String, String)>, String> {
         texts(table)
@@ -155,10 +165,8 @@ fn server(
         .filter_map(Value::as_str)
         .map(|argument| expanded(argument, env))
         .collect::<Result<_, _>>()?;
-    let mut given = settings_env.to_vec();
-    let own = pairs(&entry["env"])?;
-    given.retain(|(name, _)| !own.iter().any(|(known, _)| known == name));
-    given.extend(own);
+    let mut given = given.to_vec();
+    put_over(&mut given, pairs(&entry["env"])?);
     Ok(json!({"name": name, "command": program, "args": args, "env": listed(given)}))
 }
 

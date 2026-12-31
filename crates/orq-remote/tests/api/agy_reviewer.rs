@@ -1,5 +1,5 @@
-//! `agy` (Google Antigravity) is offered by the web as a reviewer only: the settings, a start, the queue
-//! and a switch take it for the reviewer and refuse it for the implementer, and Draft with orq refuses it.
+//! `agy` (Google Antigravity) is offered by the web as the implementer and, where its lock works, as the
+//! reviewer: the settings, a start, the queue and a switch take it, and Draft with orq refuses it.
 
 use crate::projects_run_start_options::Launcher;
 use crate::support::{
@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use orq_core::remote_inbox::LaunchProfiles;
+use orq_features::AgentRole;
+use orq_remote::projects::AgentOption;
 use serde_json::{json, Value};
 
 const CONFIG: &str = "remote_actions = true\n\n[models.opus]\nharness = \"claude\"\nmodel = \"opus\"\n\n[models.gemini]\nharness = \"agy\"\nmodel = \"Gemini Neon\"\nthinking = \"high\"\n";
@@ -27,7 +29,8 @@ fn ask(s: &Setup, method: &str, path: &str, body: Value) -> (u16, Value) {
     ask_with(s, agy, Arc::default(), method, path, body)
 }
 
-/// As `ask`, with the models that `agy` gave (`None` where it is not installed) and the launcher.
+/// As `ask`, with the models that `agy` gave in its lock (`None` where it is not installed, none where the
+/// lock does not work) and the launcher.
 fn ask_with(
     s: &Setup,
     agy: Option<Vec<String>>,
@@ -39,8 +42,12 @@ fn ask_with(
     let provider = plain_provider(s)
         .with_launcher(launcher)
         .with_agent_options(Arc::new(move || {
-            let mut options = vec![("claude".to_string(), vec!["opus".to_string()])];
-            options.extend(agy.clone().map(|models| ("agy".to_string(), models)));
+            let mut options = vec![AgentOption::new("claude", vec!["opus".to_string()])];
+            if let Some(reviewing) = agy.clone() {
+                let building = AgentOption::new("agy", vec!["Gemini Neon".to_string()]);
+                options.push(building.only(AgentRole::Implementer));
+                options.push(AgentOption::new("agy", reviewing).only(AgentRole::Reviewer));
+            }
             options
         }));
     let body = match method {
@@ -57,28 +64,31 @@ fn get(s: &Setup, path: &str) -> Value {
 }
 
 #[test]
-fn the_settings_take_agy_as_the_reviewer_and_not_as_the_implementer_or_for_a_draft() {
+fn the_settings_take_agy_for_each_role_with_a_model_it_offers_and_not_for_a_draft() {
     let (s, alpha) = setup("agy-settings");
     let post = |path: &str, body: Value| ask(&s, "POST", path, body);
     let agy = json!({"harness": "agy", "model": "Gemini Neon", "effort": "high"});
+    let claude = json!({"harness": "agy", "model": "Claude Sonnet", "effort": "high"});
     let options = get(&s, "/api/settings/options");
-    assert_eq!(
-        options["options"][1],
-        json!({
-            "harness": "agy",
-            "models": ["Gemini Neon"],
-            "efforts": ["low", "medium", "high"],
-            "roles": ["reviewer"]
-        }),
-        "{options}"
-    );
+    for (at, role) in [(1, "implementer"), (2, "reviewer")] {
+        assert_eq!(
+            options["options"][at],
+            json!({
+                "harness": "agy",
+                "models": ["Gemini Neon"],
+                "efforts": ["low", "medium", "high"],
+                "roles": [role]
+            }),
+            "{options}"
+        );
+    }
     assert!(options["options"][0].get("roles").is_none(), "{options}");
 
-    let machine = |role: &str| {
+    let machine = |role: &str, agent: &Value| {
         let version = get(&s, "/api/settings")["settings"]["version"].clone();
         post(
             "/api/settings/agents",
-            json!({role: agy, "version": version}),
+            json!({role: agent, "version": version}),
         )
     };
     let project = |implementer: &Value, reviewer: &Value| {
@@ -97,8 +107,8 @@ fn the_settings_take_agy_as_the_reviewer_and_not_as_the_implementer_or_for_a_dra
     .unwrap();
     let draft = json!({"harness": "agy", "model": "Gemini Neon"});
     for (what, (status, body)) in [
-        ("the machine's implementer", machine("implementer")),
-        ("the project's implementer", project(&agy, &Value::Null)),
+        ("the machine's implementer", machine("implementer", &claude)),
+        ("the project's implementer", project(&claude, &Value::Null)),
         (
             "a draft",
             post(
@@ -114,11 +124,15 @@ fn the_settings_take_agy_as_the_reviewer_and_not_as_the_implementer_or_for_a_dra
         );
     }
 
-    let (status, body) = machine("reviewer");
+    for role in ["implementer", "reviewer"] {
+        let (status, body) = machine(role, &agy);
+        assert_eq!(status, 200, "{role}: {body}");
+    }
+    let (status, body) = project(&agy, &agy);
     assert_eq!(status, 200, "{body}");
-    let (status, body) = project(&Value::Null, &agy);
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["settings"]["reviewer"]["project"], agy);
+    for role in ["implementer", "reviewer"] {
+        assert_eq!(body["settings"][role]["project"], agy, "{role}");
+    }
 }
 
 /// `agy` and its lock are stand-ins that list a model as agy 1.6.4 does.
@@ -179,33 +193,36 @@ fn a_model_that_agy_lists_is_saved_as_the_backup_reviewer() {
 }
 
 #[test]
-fn a_run_is_started_queued_and_switched_with_agy_as_its_reviewer_only() {
-    let (s, alpha) = setup("agy-runs");
-    write_pending(&alpha, &["ready", "next"]);
-    add_run_of_kinds(
-        &s,
-        "r-paused",
-        &project_id(&alpha),
-        &["run.started", "run.pause_requested", "run.paused"],
-    );
+fn a_run_is_started_queued_and_switched_with_agy_as_its_implementer_or_its_reviewer() {
+    let with_a_paused_run = |label: &str| {
+        let (s, alpha) = setup(label);
+        write_pending(&alpha, &["ready", "next"]);
+        add_run_of_kinds(
+            &s,
+            "r-paused",
+            &project_id(&alpha),
+            &["run.started", "run.pause_requested", "run.paused"],
+        );
+        s
+    };
+    let s = with_a_paused_run("agy-runs");
     let path = "/api/projects/alpha/launch-profiles";
     let offered = get(&s, path);
     assert_eq!(offered["profiles"], json!(["opus"]), "{offered}");
-    assert_eq!(
-        offered["reviewer_profiles"],
-        json!([
-            "gemini",
-            "agy/Gemini Neon/low",
-            "agy/Gemini Neon/medium",
-            "agy/Gemini Neon/high"
-        ]),
-        "{offered}"
-    );
-    // Not installed, and installed where its lock does not work: then it has no models.
-    for models in [None, Some(vec![])] {
+    let of_agy = json!([
+        "gemini",
+        "agy/Gemini Neon/low",
+        "agy/Gemini Neon/medium",
+        "agy/Gemini Neon/high"
+    ]);
+    assert_eq!(offered["implementer_profiles"], of_agy, "{offered}");
+    assert_eq!(offered["reviewer_profiles"], of_agy, "{offered}");
+    // Not installed, and installed where its lock does not work: then it can still build.
+    for (models, building) in [(None, None), (Some(vec![]), Some(&of_agy))] {
         let (status, without) = ask_with(&s, models, Arc::default(), "GET", path, Value::Null);
         assert_eq!(status, 200, "{without}");
         assert_eq!(without["profiles"], json!(["opus"]), "{without}");
+        assert_eq!(without.get("implementer_profiles"), building, "{without}");
         assert!(without.get("reviewer_profiles").is_none(), "{without}");
     }
 
@@ -213,78 +230,84 @@ fn a_run_is_started_queued_and_switched_with_agy_as_its_reviewer_only() {
     let queue = "/api/projects/alpha/queue";
     let switch = "/api/projects/alpha/runs/r-paused/model";
     let post = |path: &str, body: Value| ask(&s, "POST", path, body);
-    for name in ["gemini", "agy/Gemini Neon/high"] {
-        let chosen = json!({"implementer": name, "reviewer": "opus"});
-        let queued = json!({"features": ["ready"], "implementer": name, "reviewer": "opus"});
-        let switched = json!({"role": "implementer", "profile": name});
-        for (path, body) in [(start, chosen), (queue, queued), (switch, switched)] {
-            let (status, reply) = post(path, body);
-            assert_eq!(status, 409, "{path} {name}: {reply}");
-            let why = reply["error"].as_str().unwrap();
-            assert!(why.contains(name) && why.contains("only reviews"), "{why}");
-        }
+    // agy also lists Claude models: orq does not build with those on it.
+    let name = "agy/Claude Sonnet/high";
+    let chosen = json!({"implementer": name, "reviewer": "opus"});
+    let queued = json!({"features": ["ready"], "implementer": name, "reviewer": "opus"});
+    let switched = json!({"role": "implementer", "profile": name});
+    for (path, body) in [(start, chosen), (queue, queued), (switch, switched)] {
+        let (status, reply) = post(path, body);
+        assert_eq!(status, 409, "{path}: {reply}");
+        assert!(reply["error"].as_str().unwrap().contains(name), "{reply}");
     }
 
     let name = "agy/Gemini Neon/high";
-    let launcher = Arc::new(Launcher::default());
-    let (status, reply) = ask_with(
-        &s,
-        Some(vec!["Gemini Neon".to_string()]),
-        launcher.clone(),
-        "POST",
-        start,
-        json!({"implementer": "opus", "reviewer": name}),
-    );
-    assert_eq!(status, 202, "{reply}");
-    let chosen = LaunchProfiles {
-        implementer: "opus".into(),
-        reviewer: name.into(),
-    };
-    assert_eq!(
-        *launcher.started.lock().unwrap(),
-        [("ready".to_string(), Some(chosen))]
-    );
-    let switched = json!({"role": "reviewer", "profile": name});
-    assert_eq!(post(switch, switched).0, 202);
-    let queued = json!({"features": ["next"], "implementer": "opus", "reviewer": name});
-    let (status, reply) = post(queue, queued);
-    assert_eq!(status, 200, "{reply}");
-    let entry = &reply["queue"]["entries"][1];
-    assert_eq!(entry["feature"], "next", "{reply}");
-    assert_eq!(entry["reviewer"], name, "{reply}");
+    for (role, implementer, reviewer) in [("implementer", name, "opus"), ("reviewer", "opus", name)]
+    {
+        let s = with_a_paused_run(&format!("agy-runs-{role}"));
+        let post = |path: &str, body: Value| ask(&s, "POST", path, body);
+        let launcher = Arc::new(Launcher::default());
+        let (status, reply) = ask_with(
+            &s,
+            Some(vec!["Gemini Neon".to_string()]),
+            launcher.clone(),
+            "POST",
+            start,
+            json!({"implementer": implementer, "reviewer": reviewer}),
+        );
+        assert_eq!(status, 202, "{role}: {reply}");
+        let chosen = LaunchProfiles {
+            implementer: implementer.into(),
+            reviewer: reviewer.into(),
+        };
+        assert_eq!(
+            *launcher.started.lock().unwrap(),
+            [("ready".to_string(), Some(chosen))]
+        );
+        let (status, reply) = post(switch, json!({"role": role, "profile": name}));
+        assert_eq!(status, 202, "{role}: {reply}");
+        let queued =
+            json!({"features": ["next"], "implementer": implementer, "reviewer": reviewer});
+        let (status, reply) = post(queue, queued);
+        assert_eq!(status, 200, "{role}: {reply}");
+        let entry = &reply["queue"]["entries"][1];
+        assert_eq!(entry["feature"], "next", "{reply}");
+        assert_eq!(entry[role], name, "{reply}");
+    }
 }
 
-/// `agy` set as the reviewer of the project or of the machine is what a start is offered first, by its own
-/// profile, or by Project default when it has no level, so no start reviews with another by surprise.
+/// `agy` set for a role by the project or by the machine is what a start is offered first for it, by its own
+/// profile, or by Project default when it has no level, so no start uses another by surprise.
 #[test]
-fn a_reviewer_on_agy_is_what_a_start_is_offered_first() {
-    let set = |label: &str, by_project: bool, effort: Option<&str>| {
-        let (s, alpha) = setup(label);
+fn an_agent_on_agy_is_what_a_start_is_offered_first() {
+    let set = |label: &str, role: &str, by_project: bool, effort: Option<&str>| {
+        let (s, alpha) = setup(&format!("{label}-{role}"));
         if by_project {
-            let settings = orq_core::project_settings::ProjectSettings {
-                reviewer: Some(orq_core::project_settings::ProjectAgent {
-                    harness: "agy".into(),
-                    model: "Gemini Neon".into(),
-                    effort: effort.map(Into::into),
-                }),
-                ..Default::default()
-            };
+            let agent = Some(orq_core::project_settings::ProjectAgent {
+                harness: "agy".into(),
+                model: "Gemini Neon".into(),
+                effort: effort.map(Into::into),
+            });
+            let mut settings = orq_core::project_settings::ProjectSettings::default();
+            match role {
+                "implementer" => settings.implementer = agent,
+                _ => settings.reviewer = agent,
+            }
             crate::support::save_settings(&s.roots, &alpha, &settings);
         } else {
             let agent = json!({"harness": "agy", "model": "Gemini Neon", "effort": effort});
             let version = get(&s, "/api/settings")["settings"]["version"].clone();
-            let body = json!({"reviewer": agent, "version": version});
+            let body = json!({role: agent, "version": version});
             assert_eq!(ask(&s, "POST", "/api/settings/agents", body).0, 200);
         }
         let offered = get(&s, "/api/projects/alpha/launch-profiles");
-        (
-            offered["reviewer"].clone(),
-            offered["project_default"].clone(),
-        )
+        (offered[role].clone(), offered["project_default"].clone())
     };
-    let low = (json!("agy/Gemini Neon/low"), json!(false));
-    assert_eq!(set("agy-first-project", true, Some("low")), low);
-    assert_eq!(set("agy-first-machine", false, Some("low")), low);
-    let default = (Value::Null, json!(true));
-    assert_eq!(set("agy-first-no-level", false, None), default);
+    for role in ["implementer", "reviewer"] {
+        let low = (json!("agy/Gemini Neon/low"), json!(false));
+        assert_eq!(set("agy-first-project", role, true, Some("low")), low);
+        assert_eq!(set("agy-first-machine", role, false, Some("low")), low);
+        let default = (Value::Null, json!(true));
+        assert_eq!(set("agy-first-no-level", role, false, None), default);
+    }
 }

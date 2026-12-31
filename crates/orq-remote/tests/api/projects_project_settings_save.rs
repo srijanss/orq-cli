@@ -14,13 +14,11 @@ use orq_core::store::Store;
 use serde_json::{json, Value};
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
+    use orq_remote::projects::AgentOption;
     let options: Arc<orq_remote::projects::AgentOptionsSource> = Arc::new(|| {
         vec![
-            (
-                "claude".to_string(),
-                vec!["opus".to_string(), "sonnet".to_string()],
-            ),
-            ("pi".to_string(), vec!["kimi".to_string()]),
+            AgentOption::new("claude", vec!["opus".to_string(), "sonnet".to_string()]),
+            AgentOption::new("pi", vec!["kimi".to_string()]),
         ]
     });
     let provider = plain_provider(s).with_agent_options(options);
