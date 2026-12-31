@@ -704,8 +704,11 @@ impl Rules {
                 continue;
             }
             only_moved = false;
+            // It does nothing, and agents end a line with it: `ls folder || true`.
+            let does_nothing = part.words[0].text == "true";
             for command in [part.raw(), part.text()] {
-                let allowed = allows_command(&self.allow, &command)
+                let allowed = does_nothing
+                    || allows_command(&self.allow, &command)
                     || self.allow.iter().any(|rule| rule == "Bash");
                 if self.denies("Bash") || allows_command(&self.deny, &command) || !allowed {
                     return Err(match parts.len() {

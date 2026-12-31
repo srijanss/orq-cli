@@ -160,6 +160,8 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
             "git status && git push",
         ),
         ("command_line 'ls; sh other.sh'", "ls; sh other.sh"),
+        ("command_line 'sh other.sh || true'", "allows sh other.sh"),
+        ("command_line 'true && sh one.sh'", "allows sh one.sh"),
         ("command_line 'git log $(git push)'", "git log $(git push)"),
         // The shell joins the two lines, and then replaces what they make.
         (
@@ -260,6 +262,7 @@ fn every_action_is_decided_by_the_rules_and_the_projects_hooks() {
         "ask fetch Get '{\"url\":\"https://docs.example.org/page\"}'",
         "command_line 'git status && ls src | head -5 2>&1'",
         "command_line 'cd src && ls ../a.txt 2>/dev/null'",
+        "command_line 'ls src || true'",
         "command_line 'grep -nE \\\"a|b$\\\" a.txt'",
         "ask execute Run '{\"command\":\"git\",\"args\":[\"log\",\"--format=%h %s\"]}'",
         "ask other mcp__project-mcp__find_symbol '{\"query\":\"x\"}'",
@@ -1010,6 +1013,30 @@ fn agy_builds_with_its_own_way_to_report_calls_and_its_own_files() {
 }
 
 #[test]
+fn agy_goes_on_in_the_same_turn_after_a_refusal() {
+    let (s, _) = agys_own_files(
+        "agy-refused",
+        "",
+        "command_line 'ls -la src 2>&1 || true'\n\
+         command_line 'git push origin HEAD'\n\
+         command_line 'touch built'\n\
+         say 'All done'\n\
+         end_turn",
+    );
+
+    let outcome = s.start();
+
+    let (sent, log) = (s.sent(), s.log());
+    assert!(outcome.is_ok_and(|it| it.success), "{log}");
+    assert!(s.run.cwd.join("built").exists(), "{log}");
+    assert!(log.contains("said All done"), "{log}");
+    assert_eq!(prompts(&sent).len(), 1, "{sent}");
+    let refused: Vec<&str> = log.lines().filter(|it| it.contains(" refused ")).collect();
+    assert_eq!(refused.len(), 1, "{log}");
+    assert!(refused[0].contains("git push origin HEAD"), "{log}");
+}
+
+#[test]
 fn agy_ends_the_session_with_what_it_finished_without_a_yes_and_not_with_what_it_is_about_to_ask() {
     let did = r#"did() {
   update "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"d\",\"kind\":\"$1\",\"title\":\"$2\",\"rawInput\":$3,\"status\":\"in_progress\"}"
@@ -1041,11 +1068,14 @@ fn agy_ends_the_session_with_what_it_finished_without_a_yes_and_not_with_what_it
             "command_line 'curl example.org'; status completed".to_string(),
             "curl example.org",
         ),
-        // Once the question is answered, being in progress is doing it.
+        // Being in progress after the refusal is not doing it yet.
         (
-            "command_line 'curl example.org'; status in_progress".to_string(),
+            "stay_out() { status in_progress; status completed; }\n\
+             command_line 'curl example.org'"
+                .to_string(),
             "curl example.org",
         ),
+        // Another action in progress than the allowed one.
         (
             "ask execute 'touch built' '{\"command\":\"touch built\"}'\n\
              call='\"rawInput\":{\"command\":\"curl example.org\"}'\n\

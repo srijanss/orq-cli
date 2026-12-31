@@ -752,8 +752,8 @@ impl Talk {
     }
 
     /// Takes in what the agent says about a tool call, and shows it once it is done. A call that did what the
-    /// agent had to ask for ends the session. One in progress may still be asked for, as agy says so first, but
-    /// not once it was: then the agent is doing it.
+    /// agent had to ask for ends the session. One in progress does so only when it is another one than orq
+    /// allowed for that call: before the question it may still be asked for, and a refused one may yet fail.
     fn tool_call(&mut self, update: &Value) -> Result<(), Stop> {
         let id = update["toolCallId"].as_str().unwrap_or("").to_string();
         let mut call = self.calls.remove(&id).unwrap_or_default();
@@ -769,10 +769,8 @@ impl Talk {
         let did = match status.as_str() {
             "completed" => true,
             "failed" => !call.refused && matches!(action, Action::Command { .. }),
-            // Said now, and not before the question.
-            "in_progress" => {
-                update["status"] == "in_progress" && (call.refused || call.allowed.is_some())
-            }
+            // Said now, and not before the question. agy says it of a refused call too, which it does not do.
+            "in_progress" => update["status"] == "in_progress" && call.allowed.is_some(),
             _ => false,
         };
         let mut result = Ok(());

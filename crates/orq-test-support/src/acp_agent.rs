@@ -16,9 +16,10 @@ update() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{
 say() { update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; }
 end_turn() { answer "{\"stopReason\":\"${1:-end_turn}\"}"; }
 status() { update "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call-$calls\",\"status\":\"$1\"}"; }
-# How a call is reported before its question, and once it is allowed.
+# How a call is reported before its question, once it is allowed, and once it is refused.
 announce() { update "{\"sessionUpdate\":\"tool_call\",\"status\":\"pending\",$call}"; }
 go_ahead() { status in_progress; }
+stay_out() { status failed; }
 # ask <kind> <title> <rawInput> [more fields]: true when orq allows it.
 ask() {
   calls=$((calls + 1))
@@ -28,7 +29,7 @@ ask() {
   IFS= read -r reply || exit 0
   printf '%s\n' "$reply" >> "$log"
   case "$reply" in *'"yes"'*) go_ahead; return 0;; esac
-  status failed
+  stay_out
   return 1
 }
 # read_file <path>: asks, and adds the file's text to <program>.read when allowed.
@@ -80,6 +81,8 @@ announce() {
 }
 # It does not always say again that an allowed call is in progress.
 go_ahead() { [ $((calls % 2)) = 0 ] || status in_progress; }
+# It says a refused call is in progress too, though it does nothing, and then that it failed.
+stay_out() { status in_progress; status failed; }
 # mcp <server> <tool> <arguments>: asks, and says the tool is done when allowed.
 mcp() {
   ask execute "MCP Tool $2" "{\"Arguments\":$3,\"ServerName\":\"$1\",\"ToolName\":\"$2\"}" || return 1

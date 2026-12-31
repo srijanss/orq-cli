@@ -74,12 +74,14 @@ refuses the agent's edits to the files there that set rules, servers or hooks.
 - It answers each permission request from the rules of the run's Claude settings: allowed and refused commands, and
   edits only inside the worktree and in the session's notes that `own_files` names. It then asks the project's `PreToolUse` hooks, the TDD edit guard among them.
   Other hooks, `PostToolUse` for example, are not run. What no rule allows is refused, and orq only ever allows or
-  refuses once.
+  refuses once. The command `true` needs no rule, so `ls folder || true` is decided by `ls folder`.
 - When a turn ends because of a refusal, it tells the agent what was refused and to go on. After three such turns in
   a row without progress, the run stops.
 - When the agent reports an action as completed that the rules do not allow without a question, and it did not ask or
   orq refused it, the session ends and the run stops. So does a command that ran and failed without a question, and
-  an action in progress after orq refused it. One in progress before any question may still be asked for.
+  an action in progress that is another one than orq allowed for that call. One in progress before any question may
+  still be asked for. One in progress after orq refused it does not end the session, as agy says so before it says
+  that the action failed: only `completed` tells orq that a refused action was done.
 
 An allowed command can do what the project's scripts can do. There is no lock around the agent.
 
