@@ -497,6 +497,11 @@ fn preflight(options: &Options<'_>, store: &RunStore) -> Result<Preflight, Start
     if let Some(file) = &settings.gate_from_script {
         eprintln!("orq: using GATE_CMD from {file} as the gate");
     }
+    // The chosen implementer was checked with its own model, and not with the one named for the run.
+    let implementer = with_run_model(&options.implementer, options, &settings);
+    if let Some(why) = orq_agents::plugin_model_refusal(&implementer.harness, &implementer.model) {
+        return Err(other(why));
+    }
     project_limits(options, store)?;
     let resumed = if options.resume {
         let members: Vec<String> = options.features.iter().map(|f| slug(f)).collect();

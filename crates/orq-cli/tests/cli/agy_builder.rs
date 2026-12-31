@@ -44,11 +44,39 @@ fn world(tag: &str, turns: &str) -> ProviderWorld {
 
 /// Runs COM-01 with `agy` as the implementer.
 fn run(w: &ProviderWorld) -> Output {
+    run_with(w, &[])
+}
+
+/// The same with `extra` arguments.
+fn run_with(w: &ProviderWorld, extra: &[&str]) -> Output {
     w.run_feature(&w.path, "COM-01")
         .args(["--no-ci-check", "--implementer", "agy/gemini-4-neon/high"])
+        .args(extra)
         .env("HOME", w.base.join("home"))
         .output()
         .unwrap()
+}
+
+#[test]
+fn a_claude_model_named_for_the_run_or_in_its_settings_is_refused_before_agy_starts() {
+    for (tag, settings, extra) in [
+        ("flag", "", &["--model", "claude-opus-5"][..]),
+        ("flag-check", "", &["--model", "claude-opus-5", "--check"]),
+        ("settings", "model = \"claude-opus-5\"\n", &[]),
+    ] {
+        let w = world(tag, BUILD);
+        w.run_settings(settings);
+
+        let refused = run_with(&w, extra);
+
+        let said = stderr(&refused);
+        assert!(!refused.status.success(), "{tag}: {said}");
+        assert!(
+            said.contains("does not run agy with claude-opus-5"),
+            "{tag}: {said}"
+        );
+        assert!(!sent(&w).contains("started with"), "{tag}: {}", sent(&w));
+    }
 }
 
 /// What `agy` was started with and sent.
