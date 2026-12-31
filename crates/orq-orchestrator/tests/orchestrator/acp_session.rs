@@ -480,6 +480,22 @@ fn an_agent_that_cannot_go_on_stops_the_run_with_a_reason_to_act_on() {
 }
 
 #[test]
+fn settings_that_cannot_be_read_stop_the_run_before_the_agent_is_asked_anything() {
+    let s = session("corrupt", "", "command_line 'touch built'\nend_turn");
+    // What it refuses is not known, though the run's own settings allow the command.
+    fs::write(s.run.cwd.join(".claude/settings.json"), "{\"permissions\"").unwrap();
+
+    let reason = stopped(&s);
+
+    assert!(
+        reason.contains(".claude/settings.json cannot be read"),
+        "{reason}"
+    );
+    assert_eq!(s.sent(), "");
+    assert!(!s.run.cwd.join("built").exists());
+}
+
+#[test]
 fn the_agent_gets_the_runs_approved_mcp_servers_and_environment() {
     let s = session(
         "servers",
