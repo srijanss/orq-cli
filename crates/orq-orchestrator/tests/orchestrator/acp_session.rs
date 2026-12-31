@@ -300,6 +300,7 @@ fn a_home_folder_orq_cannot_be_sure_of_is_refused_also_when_a_guess_leads_into_t
              ask execute Run \"{{\\\"command\\\":\\\"ls\\\",\\\"cwd\\\":\\\"$named\\\"}}\"\n\
              edit \"$named/new.txt\" x\n\
              command_line \"cat $named/notes\"\n\
+             command_line \"cat $named/../*\"\n\
              end_turn"
         );
         let s = session(&format!("home-{tag}"), "", &turns);
@@ -316,7 +317,7 @@ fn a_home_folder_orq_cannot_be_sure_of_is_refused_also_when_a_guess_leads_into_t
         let log = s.log();
         assert!(outcome.unwrap().success, "{tag}: {log}");
         let refused = |line: &&str| line.contains(" refused ") && line.contains("home folder");
-        assert_eq!(log.lines().filter(refused).count(), 5, "{tag}: {log}");
+        assert_eq!(log.lines().filter(refused).count(), 6, "{tag}: {log}");
     }
 }
 

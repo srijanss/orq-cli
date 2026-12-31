@@ -717,12 +717,12 @@ impl Rules {
                 continue;
             }
             let path = self.named(text, home, here)?;
+            let real = self.real(&path)?;
             if word.pattern {
                 for file in files_fitting(&path)? {
                     self.may_read(&self.real(&file)?)?;
                 }
             }
-            let real = self.real(&path)?;
             // An argument that only looks like a path, as a web address's does, names nothing that is there.
             let new_file = Path::new(text).is_absolute()
                 && real
